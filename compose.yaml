@@ -1,0 +1,28 @@
+services:
+  api:
+    build: .
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DEMO_MODE: "false"
+      DB_PATH: /app/data/noor.db
+    ports:
+      - "127.0.0.1:4100:4100"
+    volumes:
+      - noor-data:/app/data
+    restart: unless-stopped
+  worker:
+    build: .
+    command: ["node", "services/api/src/worker.js"]
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DEMO_MODE: "false"
+      DB_PATH: /app/data/noor.db
+    volumes:
+      - noor-data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+volumes:
+  noor-data:

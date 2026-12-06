@@ -1,0 +1,35 @@
+{
+  "name": "noor",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "services/*"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "api": "npm run start -w @noor/api",
+    "worker": "npm run worker -w @noor/api",
+    "mobile": "npm run start -w mobile",
+    "web": "npm run web -w mobile",
+    "test": "npm run test -w @noor/api",
+    "typecheck": "npm run typecheck -w mobile",
+    "lint": "npm run lint -w mobile",
+    "check": "npm test && npm run typecheck && npm run lint",
+    "export:web": "npm run export:web -w mobile",
+    "preview": "node scripts/preview.mjs",
+    "test:e2e": "node scripts/e2e.mjs",
+    "format": "prettier --write \"apps/mobile/src/**/*.{ts,tsx}\" \"services/api/**/*.js\" \"scripts/*.mjs\" \"tests/*.mjs\"",
+    "operator": "node scripts/operator.mjs",
+    "setup": "node scripts/local-setup.mjs",
+    "preflight": "node scripts/preflight.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "eslint": "^9.39.5",
+    "eslint-config-expo": "^58.0.4",
+    "prettier": "^3.10.1"
+  }
+}

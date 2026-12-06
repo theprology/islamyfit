@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.expo/
+dist/
+data/
+*.db*
+coverage/
+playwright-report/
+.DS_Store
+dist-*/
+test-results/
+work/

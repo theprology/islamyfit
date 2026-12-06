@@ -1,0 +1,1 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><rect width="1024" height="1024" fill="#173E32"/><defs><mask id="moon"><rect width="1024" height="1024" fill="white"/><circle cx="614" cy="425" r="240" fill="black"/></mask></defs><circle cx="480" cy="512" r="265" fill="#E5D4A5" mask="url(#moon)"/><circle cx="704" cy="640" r="24" fill="#E5D4A5"/></svg>

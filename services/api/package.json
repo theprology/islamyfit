@@ -1,0 +1,21 @@
+{
+  "name": "@noor/api",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "scripts": {
+    "start": "node --env-file-if-exists=../../.env src/index.js",
+    "worker": "node --env-file-if-exists=../../.env src/worker.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "cheerio": "^1.2.0",
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.2.0",
+    "fast-xml-parser": "^5.12.1",
+    "helmet": "^8.1.0",
+    "ipaddr.js": "^1.9.1",
+    "zod": "^4.1.12"
+  }
+}
