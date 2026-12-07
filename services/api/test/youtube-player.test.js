@@ -204,6 +204,11 @@ test("a prepared YouTube player stays silent until activation, including activat
       playVideo() {
         plays++;
       },
+      mute() {},
+      unMute() {},
+      pauseVideo() {},
+      seekTo() {},
+      getVideoLoadedFraction: () => 0.1,
       cueVideoById() { cues++; },
       loadVideoById(id, start) { reconnects.push([id, start]); },
       getAvailablePlaybackRates: () => [1],
@@ -213,7 +218,7 @@ test("a prepared YouTube player stays silent until activation, including activat
       getDuration: () => 100,
       getCurrentTime: () => 0,
     };
-    const window = { ReactNativeWebView: { postMessage(value) { messages.push(JSON.parse(value)); } }, addEventListener() {} };
+    const window = { noorPrepareYoutubeMedia: true, ReactNativeWebView: { postMessage(value) { messages.push(JSON.parse(value)); } }, addEventListener() {} };
     const document = {
       getElementById: (id) => {
         if (!elements.has(id))
@@ -248,20 +253,20 @@ test("a prepared YouTube player stays silent until activation, including activat
     assert.equal(options.playerVars.autoplay, 0);
     if (beforeReady) window.noorPlay();
     options.events.onReady();
-    assert.equal(plays, beforeReady ? 1 : 0);
+    assert.equal(plays, 1, "preparation requests muted media before activation");
     assert.equal(reconnects.length, 0);
     assert.equal(cues, 0, "the initial video ID should not be cued twice");
     if (!beforeReady) {
       assert.equal(timers.has(2200), false, "a prepared player must stay idle");
       state = -1;
       window.noorPlay();
-      assert.equal(plays, 1);
+      assert.equal(plays, 2);
       assert.deepEqual(reconnects, [], "give the existing cue a chance before reloading");
     }
     assert.equal(typeof retry, "function");
     state = 2;
     retry();
-    assert.equal(plays, 2, "retry a start that left the player paused");
+    assert.equal(plays, beforeReady ? 2 : 3, "retry a start that left the player paused");
     state = 3;
     timers.get(2200)();
     assert.deepEqual(reconnects, [], "a buffering video must keep its current media request");
@@ -271,7 +276,7 @@ test("a prepared YouTube player stays silent until activation, including activat
     assert.equal(timers.has(2200), false, "playback cancels the startup retry");
     retry();
     window.noorPlay();
-    assert.equal(plays, 2, "after playback starts, do not restart a manual pause");
+    assert.equal(plays, beforeReady ? 2 : 3, "after playback starts, do not restart a manual pause");
   }
 });
 
@@ -283,4 +288,77 @@ test("the prepared YouTube page requests its player script from the document hea
   const head = html.split("</head>")[0];
   assert.match(head, /rel="preload" as="script" href="https:\/\/www.youtube.com\/iframe_api"/);
   assert.match(html, /let playRequested=false/);
+});
+
+test("media preparation retains the video and cannot emit viewed playback or advance the feed", () => {
+  for (const resumeState of [2, 1]) {
+  const elements = new Map(), messages = [], calls = [], timers = new Map(), intervals = new Map();
+  let options, state = 5, position = 0, muted = false;
+  const player = {
+    mute() { muted = true; calls.push('mute'); },
+    unMute() { muted = false; calls.push('unmute'); },
+    playVideo() { calls.push('play'); },
+    pauseVideo() { calls.push('pause'); state = 2; },
+    seekTo(time, ahead) { calls.push(['seek',time,ahead]); position = time; },
+    getVideoLoadedFraction: () => 0.15,
+    getPlayerState: () => state,
+    getCurrentTime: () => position,
+    getDuration: () => 100,
+    isMuted: () => muted,
+    getPlaybackRate: () => 1,
+    getAvailablePlaybackRates: () => [1],
+  };
+  const window = { noorPrepareYoutubeMedia: true, ReactNativeWebView: { postMessage: x=>messages.push(JSON.parse(x)) }, addEventListener() {} };
+  const document = {
+    getElementById: id => {
+      if(!elements.has(id)) elements.set(id,{setAttribute(){},removeAttribute(){},toggleAttribute(){},classList:{toggle(){}}});
+      return elements.get(id);
+    }, addEventListener(){},createElement:()=>({}),head:{appendChild(){}},
+  };
+  const html = youtubePlayer('abcdefghijk','https://example.com',false);
+  vm.runInNewContext([...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1],{
+    window,document,YT:{Player:function(_,value){options=value;return player;}},
+    setTimeout(callback,delay){timers.set(delay,callback);return delay;},
+    clearTimeout(handle){timers.delete(handle);},setInterval(callback,delay){intervals.set(delay,callback);return delay;},clearInterval(handle){intervals.delete(handle);},
+  });
+  window.onYouTubeIframeAPIReady(); options.events.onReady();
+  assert.deepEqual(calls,['mute','play']);
+  assert.equal(muted,true);
+  state=3;options.events.onStateChange({data:3});
+  assert.equal(messages.length,0);
+  if(resumeState===1){
+    window.noorPreparedHeld(true);
+    assert.equal(timers.has(8000),false,'a confirmed decoded hold must cancel the preparation watchdog instead of being paused eight seconds later');
+    assert.equal(calls.length,2,'holding a decoded frame must not issue a pause or report a viewed start');
+    assert.equal(messages.at(-1).decoderHeld,true);
+    window.noorPreparedHeld(false);assert.equal(window.noorHoldYoutubeFrame,false,'unsupported holds fall back to paused preparation');
+    messages.length=0;
+  }
+  state=1;position=0.04;options.events.onStateChange({data:1});
+  assert.deepEqual(calls.slice(-2),['pause',['seek',0,true]]);
+  assert.equal(timers.has(8000),false);
+  assert.equal(messages[0].buffered,0.15);
+  assert.equal(messages[0].complete,true);
+  state=0;options.events.onStateChange({data:0});
+  assert.equal(messages.some(m=>m.type==='noor:ended'||m.type==='noor:playback-state'),false);
+  // Activation also handles a provider that reports a paused or playing state.
+  state=resumeState;
+  window.noorPlaybackOwned=true;
+  window.noorPlay();
+  assert.deepEqual(calls.slice(-2),['unmute','play']);
+  state=2;timers.get(900)();
+  assert.equal(muted,false,'a delayed startup state cannot silently mute the audio owner');
+  options.events.onAutoplayBlocked();
+  assert.equal(muted,false,'owned native playback does not fall back to silent success');
+  state=1;options.events.onStateChange({data:1});
+  assert.equal(messages.at(-1).type,'noor:playback-state');
+  assert.equal(messages.at(-1).playing,true);
+  const count=calls.length;window.noorPlay();assert.equal(calls.length,count);
+  window.noorSuspend(true);
+  assert.equal(calls.length,count,'the media fence already stopped output; do not queue redundant provider mute/pause ahead of its acknowledgement');
+  window.noorPlay();
+  assert.deepEqual(calls.slice(-2),['unmute','play'],'a fenced suspension still resets the activation lifecycle');
+  window.noorSuspend();
+  assert.deepEqual(calls.slice(-2),['mute','pause'],'legacy suspension still stops through the provider');
+  }
 });

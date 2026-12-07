@@ -84,6 +84,8 @@ export default function Feed() {
     [error, setError] = useState(""),
     [activeIndex, setActive] = useState(0),
     [preparedThrough, setPreparedThrough] = useState(1),
+    [settledPlaybackIndex, setSettledPlaybackIndex] = useState(0),
+    [settledPageIndex, setSettledPageIndex] = useState<number | null>(0),
     [height, setHeight] = useState(500),
     [cursor, setCursor] = useState<string | null>(null),
     [busy, setBusy] = useState(false),
@@ -195,6 +197,8 @@ export default function Feed() {
           committedReel.current = null;
           setActive(0);
           setPreparedThrough(1);
+          setSettledPlaybackIndex(0);
+          setSettledPageIndex(0);
           list.current?.scrollToOffset({ offset: 0, animated: false });
         }
         setError("");
@@ -294,6 +298,14 @@ export default function Feed() {
   }, [videos.length, active, moveToReel]);
   const activeVideo = videos[active];
   const activeVideoId = activeVideo?.id;
+  useEffect(() => {
+    if (Platform.OS !== "ios" || playingVideoId !== activeVideoId || !activeVideoId || settledPageIndex !== active) return;
+    // Constructing or destroying a WebView during native paging can delay the
+    // audio handoff. Wait for playback AND the completed scroll, not a fixed
+    // timer measured from a provider playback event.
+    const timer = setTimeout(() => setSettledPlaybackIndex(active), 0);
+    return () => clearTimeout(timer);
+  }, [active, activeVideoId, playingVideoId, settledPageIndex]);
   const activeWatchKey = activeVideo?.watchKey || activeVideoId;
   useEffect(() => {
     if (!activeWatchKey || playingVideoId !== activeVideoId || !focused || !appActive ||
@@ -442,6 +454,7 @@ export default function Feed() {
     [],
   );
   const beginReelDrag = ({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
+    setSettledPageIndex(null);
     committedReel.current = null;
     dragStart.current = nativeEvent.contentOffset.y;
   };
@@ -458,6 +471,7 @@ export default function Feed() {
       : Math.sign(Math.round(predicted / height) - from);
     const to = Math.max(0, Math.min(videos.length - 1, from + direction));
 
+    if (to === from) setSettledPageIndex(from);
     // Start the prepared player as the swipe commits, while the page settles.
     if (to !== from) {
       committedReel.current = to;
@@ -471,15 +485,16 @@ export default function Feed() {
     }
   };
   const card = ({ item: v, index }: { item: Video; index: number }) => {
-    // Keep the next YouTube player warm without starting extra embedded
-    // players that compete for the same connection on iPhone.
+    // Keep one upcoming iOS YouTube clip and one silent previous clip.
+    // Extra simultaneous media loads compete with foreground playback.
     const inLookahead = Platform.OS === "ios" && v.platform === "youtube"
-      ? index === active + 1
+      ? index === active + 1 && index <= settledPlaybackIndex + 1
       : inPlaybackLookahead(index, active, preparedThrough);
     const prepare = (Platform.OS === "web"
       ? v.platform === "youtube" && !v.demo && !v.isLive && index === active + 1
       : inLookahead && canPrepareNext(v, Platform.OS)) &&
       focused && appActive && !fullscreen && !floating && !sourceUrl;
+    const retain = Platform.OS === "ios" && v.platform === "youtube" && index < active && index >= Math.min(active - 1, settledPlaybackIndex - 1) && focused && appActive && !fullscreen && !floating && !sourceUrl;
     return (
     <View
       testID="reel-frame"
@@ -488,11 +503,12 @@ export default function Feed() {
       <View testID="reel-player" style={fullscreen && index === active
         ? { position: "absolute", top: 0, left: 0, right: 0, height: screenHeight }
         : StyleSheet.absoluteFill}>
-        {(index === active || prepare) && (<Player
+        <Player
           video={v}
           nextPlatform={videos[index + 1]?.platform}
           nextEmbedPath={videos[index + 1]?.embedPath}
           preload={prepare}
+          retain={retain}
           active={index === active && focused && !sourceUrl}
           onPlaybackStarted={() => {
             setPlayingVideoId(v.id);
@@ -508,7 +524,7 @@ export default function Feed() {
               void api(`/api/videos/${v.id}/verify-playback`, { method: "POST" }).catch(() => {});
           }}
           onPrevious={() => moveToReel(Math.max(0, active - 1))}
-        />)}
+        />
       </View>
       {!floating && !fullscreen && (
         <LinearGradient
@@ -670,6 +686,10 @@ export default function Feed() {
               showsVerticalScrollIndicator={false}
               onScrollBeginDrag={Platform.OS === "ios" ? beginReelDrag : undefined}
               onScrollEndDrag={Platform.OS === "ios" ? endReelDrag : undefined}
+              onMomentumScrollEnd={Platform.OS === "ios" ? ({ nativeEvent }) => {
+                const index = Math.max(0, Math.min(videos.length - 1, Math.round(nativeEvent.contentOffset.y / height)));
+                setSettledPageIndex(index);
+              } : undefined}
               onViewableItemsChanged={viewChanged}
               viewabilityConfig={{ itemVisiblePercentThreshold: Platform.OS === "ios" ? 51 : 60 }}
               getItemLayout={(_, index) => ({
@@ -681,7 +701,7 @@ export default function Feed() {
               onEndReachedThreshold={1}
               windowSize={Platform.OS === "web" ? 3 : 2 * PLAYBACK_WINDOW_SIZE - 1}
               initialNumToRender={Platform.OS === "web" ? 2 : PLAYBACK_WINDOW_SIZE}
-              extraData={{ active, preparedThrough, height, busy, focused, appActive, floating, fullscreen }}
+              extraData={{ active, preparedThrough, settledPlaybackIndex, height, busy, focused, appActive, floating, fullscreen }}
             />
           ) : (
             <View style={s.empty}>

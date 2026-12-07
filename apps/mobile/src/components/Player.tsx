@@ -1,3 +1,5 @@
+import { audioOwnershipScript, createAudioSurface } from "../lib/audio-ownership";
+import { exclusivePlayback } from "../lib/exclusive-playback";
 import PlaybackLoading from "./PlaybackLoading";
 import { nativePlayerUrl } from "../lib/native-player-url";
 import { playbackWarmupScript } from "../lib/playback-warmup";
@@ -18,7 +20,7 @@ import {
   isFloatingPlayback,
   useFloatingPlayback,
 } from "../lib/floating-playback";
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import {
   Image,
   StyleSheet,
@@ -47,6 +49,7 @@ export default function Player({
   video,
   active,
   preload = false,
+  retain = false,
   nextPlatform,
   onNext,
   onPrevious,
@@ -59,6 +62,7 @@ export default function Player({
   video: Video;
   active: boolean;
   preload?: boolean;
+  retain?: boolean;
   nextPlatform?: string;
   nextEmbedPath?: string;
   onNext?: () => void;
@@ -73,11 +77,12 @@ export default function Player({
     () =>
       `${video.id}:${Math.random().toString(36).slice(2)}:${Math.random().toString(36).slice(2)}`,
   );
+  const exclusiveAudio = Platform.OS === "ios";
   const [deferredPlayback] = useState(!active);
   const [wasActive, setWasActive] = useState(active);
   if (active && !wasActive) setWasActive(true);
   const [useOfficialSnapchat, setUseOfficialSnapchat] = useState(false);
-  const preparePlayer = deferredPlayback && !useOfficialSnapchat;
+  const preparePlayer = (deferredPlayback || (exclusiveAudio && video.platform === "youtube")) && !useOfficialSnapchat;
   const embedUrl = nativePlayerUrl(video, API, Platform.OS, preparePlayer);
   const source = useMemo(() => ({ uri: embedUrl }), [embedUrl]);
   const [shownSource, setShownSource] = useState("");
@@ -86,6 +91,17 @@ export default function Player({
   const fullscreen = useFullscreen();
   const insets = useSafeAreaInsets();
   const web = useRef<WebView<object>>(null);
+  const audio = useMemo(() => createAudioSurface(tapKey, async () => {
+    if (floatingNative) {
+      await floatingNative.configure(true);
+    }
+  }), [tapKey]);
+  const attachWeb = useCallback((value: WebView<object> | null) => {
+    web.current = value;
+    if (value) audio.attach(script => value.injectJavaScript(script));
+  }, [audio]);
+  const [retired, setRetired] = useState(false);
+  if (active && retired) setRetired(false);
   const playing = useRef(false);
   const stopped = useRef(false);
   const [closed, setClosed] = useState(false);
@@ -118,9 +134,20 @@ export default function Player({
     return () => back.remove();
   }, [active, fullscreen, tapKey]);
   useEffect(() => {
-    if (active && (preparePlayer || video.platform === "youtube"))
-      web.current?.injectJavaScript("window.noorPlay?.();true;");
-  }, [active, preparePlayer, video.platform]);
+    let cancelled = false;
+    if (!exclusiveAudio) {
+      if (active && (preparePlayer || video.platform === "youtube")) web.current?.injectJavaScript("window.noorPlay?.();true;");
+      return;
+    }
+    if (active) {
+      void exclusivePlayback.claim(audio).catch(error => setFloatingError(String(error.message)));
+    } else if (wasActive) {
+      void exclusivePlayback.release(tapKey).then(() => {
+        if (!cancelled) setRetired(true);
+      }).catch(error => setFloatingError(String(error.message)));
+    }
+    return () => { cancelled = true; void exclusivePlayback.release(tapKey).catch(() => {}); };
+  }, [active, audio, tapKey, wasActive, exclusiveAudio, preparePlayer, video.platform]);
   useEffect(() => {
     if (active)
       web.current?.injectJavaScript(playbackWarmupScript(nextPlatform));
@@ -201,17 +228,19 @@ export default function Player({
       );
   }, [active, floating, tapKey]);
   const setupScript = useMemo(
-    () => providerChromeScript() +
+    () => (exclusiveAudio ? audioOwnershipScript(tapKey) : "") + `window.noorHoldYoutubeFrame=${Platform.OS === "ios" && video.platform === "youtube"};window.noorPrepareYoutubeMedia=${Platform.OS === "ios" && video.platform === "youtube"};` + providerChromeScript() +
               snapchatChromeScript() +
               snapchatAudioScript() +
               nativeVideoFitScript() +
               doubleTapScript(tapKey) +
               floatingPlaybackScript(tapKey, video.platform === "snapchat"),
-    [tapKey, video.platform],
+    [tapKey, video.platform, exclusiveAudio],
   );
-  // A previously displayed clip can be ahead again after a reverse swipe.
-  // Tear down that player so it cannot keep playing offscreen.
-  if ((!active && (!preload || useOfficialSnapchat || wasActive)) || closed) return null;
+  // Keep a departing surface until its stop acknowledgement, and retain
+  // only the adjacent cached clips. The audio gate keeps them silent.
+  if ((!active && (exclusiveAudio
+    ? (wasActive ? (retired && !preload && !retain) : (!preload || useOfficialSnapchat))
+    : (!preload || useOfficialSnapchat || wasActive))) || closed) return null;
   return (
     <PanGestureHandler
       enabled={Platform.OS !== "ios" && active && !floating && !fullscreen}
@@ -238,7 +267,7 @@ export default function Player({
       >
         <View collapsable={false} pointerEvents={active ? "auto" : "none"} style={{ flex: 1 }}>
           <WebView<object>
-            ref={web}
+            ref={attachWeb}
             source={source}
             onLoadStart={({ nativeEvent }) => {
               if (nativeEvent.url === embedUrl) {
@@ -262,8 +291,10 @@ export default function Player({
                 );
               if (video.platform === "snapchat")
                 web.current?.injectJavaScript(floatingCommand(tapKey, snapAutoAdvance ? "snap-autonext-on" : "snap-autonext-off"));
-              if (active && (preparePlayer || video.platform === "youtube"))
-                web.current?.injectJavaScript("window.noorPlay?.();true;");
+              if (exclusiveAudio) {
+                web.current?.injectJavaScript("window.noorAudioReady?.();true;");
+                if (active) void exclusivePlayback.claim(audio).catch(error => setFloatingError(String(error.message)));
+              } else if (active && (preparePlayer || video.platform === "youtube")) web.current?.injectJavaScript("window.noorPlay?.();true;");
             }}
             injectedJavaScriptBeforeContentLoaded={setupScript}
             injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false}
@@ -272,7 +303,7 @@ export default function Player({
               backgroundColor: "#10271f",
               // The list clips the offscreen reel. Keep the prepared WebView
               // drawable so it doesn't first become visible at activation.
-              opacity: active || (Platform.OS === "ios" && video.platform === "youtube" && preload) ? 1 : 0,
+              opacity: active || (Platform.OS === "ios" && video.platform === "youtube" && (preload || retain || (wasActive && !retired))) ? 1 : 0,
             }}
             allowsPictureInPictureMediaPlayback
             allowsInlineMediaPlayback
@@ -289,6 +320,7 @@ export default function Player({
             onMessage={(event) => {
               try {
                 const data = JSON.parse(event.nativeEvent.data);
+                if (audio.message(data)) return;
                 if (preparePlayer && video.platform === "snapchat" &&
                     event.nativeEvent.url === embedUrl && data.type === "noor:playback-error") {
                   setUseOfficialSnapchat(true);

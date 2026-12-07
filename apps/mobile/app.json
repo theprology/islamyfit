@@ -2,7 +2,7 @@
   "expo": {
     "name": "Islamyfit",
     "slug": "noor",
-    "version": "1.0",
+    "version": "1.0.1",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -15,7 +15,7 @@
           "audio"
         ]
       },
-      "buildNumber": "17"
+      "buildNumber": "77"
     },
     "android": {
       "adaptiveIcon": {

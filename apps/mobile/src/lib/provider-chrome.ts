@@ -3,7 +3,7 @@
 export function providerChromeScript() {
   return `(()=>{if(!/(^|\\.)youtube(?:-nocookie)?\\.com$/.test(location.hostname))return;
 const id='islamyfit-provider-chrome';
-function apply(){if(document.getElementById(id)||!document.documentElement)return;const style=document.createElement('style');style.id=id;style.textContent='.ytp-watermark,.ytp-youtube-button,.ytp-share-button,.ytp-share-icon,.ytp-share-panel,.icon-share_arrow,.watch-on-youtube-button{display:none!important}';(document.head||document.documentElement).appendChild(style)}
+function apply(){if(document.getElementById(id)||!document.documentElement)return;const style=document.createElement('style');style.id=id;style.textContent='.ytp-bezel,.ytp-bezel-text-wrapper,.ytp-large-play-button,.ytmCuedOverlayPlayButton,.player-control-play-pause-icon,.ytp-watermark,.ytp-youtube-button,.ytp-share-button,.ytp-share-icon,.ytp-share-panel,.icon-share_arrow,.watch-on-youtube-button{display:none!important}';(document.head||document.documentElement).appendChild(style)}
 new MutationObserver(apply).observe(document,{childList:true,subtree:true});apply();})();true;`;
 }
 
