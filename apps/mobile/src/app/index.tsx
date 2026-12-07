@@ -29,6 +29,7 @@ import { router, useFocusEffect } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import Shell from "../components/Shell";
 import Player from "../components/Player";
+import { exclusivePlayback } from "../lib/exclusive-playback";
 import PlaybackLoading from "../components/PlaybackLoading";
 import { canPrepareNext, inPlaybackLookahead, PLAYBACK_WINDOW_SIZE } from "../lib/native-player-url";
 import { Button } from "../components/ui";
@@ -683,8 +684,18 @@ export default function Feed() {
     </View>
     );
   };
+  const beforeNavigate = async () => {
+    setFocused(false);
+    try {
+      await exclusivePlayback.stopForNavigation();
+    } catch (error) {
+      setFocused(true);
+      setNotice("Couldn’t stop this video yet. Please try opening that page again.");
+      throw error;
+    }
+  };
   return (
-    <Shell>
+    <Shell beforeNavigate={beforeNavigate}>
       <View style={s.page}>
         <View
           testID="reels-stage"

@@ -104,3 +104,33 @@ test('only a registered iframe can confirm or reject a held decoder',()=>{
  handlers.message({source:{},data:{type:'noor:audio-held',key:'hold-status',held:false}});assert.deepEqual(statuses,[]);
  handlers.message({source:child,data:{type:'noor:audio-held',key:'hold-status',held:true}});assert.deepEqual(statuses,[true]);
 });
+
+
+test('screen navigation waits for the mounted player stop acknowledgement before removing it',async()=>{
+ const gate=new ExclusivePlayback(),calls=[];let acknowledge;
+ const surface={key:'home',ready:Promise.resolve(),grant:()=>calls.push('playing'),revoke:()=>new Promise(resolve=>{calls.push('stopping while mounted');acknowledge=resolve})};
+ await gate.claim(surface);
+ const leave=gate.stopForNavigation().then(()=>calls.push('screen replaced'));
+ await tick();assert.deepEqual(calls,['playing','stopping while mounted']);
+ acknowledge();await leave;assert.equal(calls.at(-1),'screen replaced');
+ const next={...surface,key:'new-home',grant:()=>calls.push('new home plays'),revoke:async()=>{}};
+ await gate.claim(next);assert.equal(calls.at(-1),'new home plays');
+});
+test('screen navigation cancels a not-yet-ready or preparing player without allowing a stale grant',async()=>{
+ for(const phase of ['ready','prepare']){
+  const gate=new ExclusivePlayback(),calls=[];let finish;
+  const pending=new Promise(resolve=>finish=resolve);
+  const surface={key:'home',ready:phase==='ready'?pending:Promise.resolve(),prepare:()=>phase==='prepare'?pending:Promise.resolve(),grant:()=>calls.push('stale grant'),revoke:async()=>calls.push('stop')};
+  const claim=gate.claim(surface);await tick();const leave=gate.stopForNavigation();
+  if(phase==='ready') { await leave;finish(); } else finish();
+  await Promise.all([claim,leave]);assert.deepEqual(calls,[]);
+  const next={...surface,key:'next',ready:Promise.resolve(),prepare:async()=>{},grant:()=>calls.push('next')};await gate.claim(next);assert.deepEqual(calls,['next']);
+ }
+});
+test('a missing navigation stop acknowledgement blocks replacement and allows a safe retry',async()=>{
+ const gate=new ExclusivePlayback();let attempts=0;
+ const surface={key:'home',ready:Promise.resolve(),grant(){},revoke:async()=>{if(++attempts===1)throw Error('no acknowledgement')}};
+ await gate.claim(surface);await assert.rejects(gate.stopForNavigation(),/no acknowledgement/);
+ await gate.stopForNavigation();assert.equal(attempts,2);
+ await gate.stopForNavigation();assert.equal(attempts,2,'an already silenced owner is not revoked again');
+});

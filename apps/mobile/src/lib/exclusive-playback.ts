@@ -45,6 +45,19 @@ export class ExclusivePlayback {
       }
     });
   }
+  // Screen replacement must wait for silence while its WebView still exists.
+  // This path is only used by navigation, never by a swipe handoff.
+  stopForNavigation(): Promise<void> {
+    this.desired = null;
+    ++this.generation;
+    this.notify();
+    return this.enqueue(async () => {
+      if (this.owner) {
+        await this.owner.revoke();
+        this.owner = null;
+      }
+    });
+  }
   private enqueue(action: () => Promise<void>): Promise<void> {
     const result = this.pending.catch(() => {}).then(action);
     this.pending = result;

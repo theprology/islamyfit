@@ -1,6 +1,6 @@
 import { useFullscreen } from "../lib/fullscreen-mode";
 import { useFloatingPlayback } from "../lib/floating-playback";
-import React from "react";
+import React, { useRef } from "react";
 import {
   View,
   Platform,
@@ -42,7 +42,11 @@ const links = [
     selected: "information-circle",
   },
 ] as const;
-export default function Shell({ children }: { children: React.ReactNode }) {
+export default function Shell({ children, beforeNavigate }: {
+  children: React.ReactNode;
+  beforeNavigate?: () => Promise<void>;
+}) {
+  const navigating = useRef(false);
   const fullscreen = useFullscreen();
   const floatingActive = useFloatingPlayback();
   const floating = floatingActive && Platform.OS === "android";
@@ -51,13 +55,25 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     path = usePathname(),
     wide = width >= 900,
     immersive = path === "/";
+  const navigateTo = async (target: (typeof links)[number]["path"]) => {
+    if (target === path || navigating.current) return;
+    navigating.current = true;
+    try {
+      if (beforeNavigate) await beforeNavigate();
+      router.replace(target);
+    } catch {
+      // The feed reports a failed stop and stays mounted so it can be retried.
+    } finally {
+      navigating.current = false;
+    }
+  };
   const nav = links.map((link) => (
     <Pressable
       key={link.path}
       accessibilityRole="tab"
       accessibilityLabel={link.accessibility}
       accessibilityState={{ selected: path === link.path }}
-      onPress={() => router.replace(link.path)}
+      onPress={() => void navigateTo(link.path)}
       style={[s.navItem, wide && s.railItem]}
     >
       <Ionicons
@@ -82,7 +98,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Home"
-            onPress={() => router.replace("/")}
+            onPress={() => void navigateTo("/")}
             style={s.brand}
           >
             <Ionicons name="moon" size={27} color="#fff" />
@@ -103,7 +119,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Back to videos"
-              onPress={() => router.replace("/")}
+              onPress={() => void navigateTo("/")}
               style={{ padding: 10 }}
             >
               <Ionicons name="arrow-back" size={23} color="#173E32" />

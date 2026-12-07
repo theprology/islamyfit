@@ -134,3 +134,51 @@ history; a fresh 30-item feed for that same identity, without resending the
 client history, contained zero seen keys. All 45 reported source entries were
 verified unavailable. Matching web feed/privacy assets were deployed with
 previous assets and a full directory backup retained.
+
+
+## About/Home screen replacement fix — physical build 83
+
+The user authorized fixing About/Home while preserving the working swipe
+path and keeping the App Store held. Shell still uses route replacement;
+the failed Home-retention experiments were not reapplied. Before replacing
+Home, the feed becomes inactive and a new navigation-only stopForNavigation
+method cancels pending foreground claims and awaits the existing owner's
+revocation acknowledgement while the WebView is still mounted. Only then
+may Shell replace the screen. Failed acknowledgements keep Home mounted
+and allow retry. Same-page and duplicate navigation taps do not replace it.
+
+The existing exclusive playback claim/release/queue methods are byte-for-byte
+unchanged. Player.tsx, audio-ownership.ts, provider-chrome.ts, youtube-player.js
+and player-loading.js are unchanged, as are the feed's native swipe, activation,
+preload and scroll-settle sections. The only addition to exclusive-playback.ts
+is the new navigation-only method. No backend, web or App Store deployment
+was made for this navigation fix.
+
+All 156 tests, TypeScript and mobile lint passed. New tests cover waiting for
+a mounted player's acknowledgement, cancelling never-ready/preparing claims
+and failing closed/retrying when silence is not acknowledged. Installed
+version 1.0.1 build 83 was verified on the physical iPhone 13 using devicectl.
+
+Three Home -> About -> Home cycles passed, using the bottom Home tab twice
+and the header Back to videos button once. Each return started a fresh video
+automatically without a Play tap and without the previous-stop error; moving
+frames were observed on each. About audio captures had exactly zero nonzero
+PCM samples in all three cycles. Returned Home clips measured -17.36, -23.70
+and -13.79 dBFS RMS. These observations verify the tested navigation paths,
+not every provider or every possible device state.
+
+The initial swipe regression sequence was interrupted by automatic advance
+and is excluded. A later continuous-recording sequence was three consecutive
+manual adjacent swipes: Faris Al Hammadi -> Deen Dawah -> Islamic Guidance ->
+Tadabbur Daily. No Play taps, reverse navigation, skipped clips or auto-advance
+occurred within that sequence. The first two destinations played with sound
+(-16.78 and -13.22 dBFS in sampled destination windows). The third still
+showed a loading screen at a timestamped observation 3.881 seconds after
+the gesture, and its sampled audio window was silent. It later recovered
+without interaction; a later output capture measured -14.85 dBFS. Exact
+first-moving-frame timings were not instrumented. This is NOT an all-three
+immediate-playback pass. Do not attribute earlier build 76 timings to 83.
+
+App Store version 1.0.1 remains DEVELOPER_REJECTED with MANUAL release,
+verified read-only during this task. Do not upload, resubmit or release this
+build while the user's publication hold remains in force.
