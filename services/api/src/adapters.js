@@ -136,18 +136,26 @@ export async function fetchCreator(
         "Use this channel’s @handle or /channel/ link instead of a legacy /c/ link.",
         "needs_link",
       );
-    const channels = await youtubeRequest(
-      fetchJson,
-      e.YOUTUBE_API_KEY,
-      "channels",
-      {
-        part: "snippet,contentDetails",
-        ...selector,
-      },
-    );
-    const channel = channels.items?.[0];
-    if (!channel)
-      throw new SourceError("YouTube channel not found.", "not_found");
+    const knownId = c.remote_id || (c.handle.startsWith("channel/") ? c.handle.slice(8) : null);
+    const cacheKey = "youtube-channel-metadata:" + c.id;
+    let channel;
+    if (db && knownId) {
+      try {
+        const cached = JSON.parse(db.prepare("SELECT value FROM worker_state WHERE key=?").get(cacheKey)?.value || "null");
+        if (cached?.expiresAt > Date.now() && cached.channel?.id === knownId &&
+            /^[\w-]{10,200}$/.test(cached.channel.contentDetails?.relatedPlaylists?.uploads || "")) channel = cached.channel;
+      } catch { /* Refresh malformed/expired metadata from the official API. */ }
+    }
+    if (!channel) {
+      const channels = await youtubeRequest(fetchJson,e.YOUTUBE_API_KEY,"channels",{part:"snippet,contentDetails",...selector});
+      channel = channels.items?.[0];
+      if (!channel) throw new SourceError("YouTube channel not found.","not_found");
+      if (knownId && channel.id !== knownId) throw new SourceError("This profile’s identity changed. Add or reconnect the correct profile.","needs_link");
+      if (db && /^UC[\w-]{22}$/.test(channel.id || "") && channel.contentDetails?.relatedPlaylists?.uploads) {
+        const metadata = {id:channel.id,snippet:{title:channel.snippet?.title,country:channel.snippet?.country},contentDetails:{relatedPlaylists:{uploads:channel.contentDetails.relatedPlaylists.uploads}}};
+        db.prepare("INSERT OR REPLACE INTO worker_state(key,value) VALUES(?,?)").run(cacheKey,JSON.stringify({expiresAt:Date.now()+21600000,channel:metadata}));
+      }
+    }
     const page = await youtubeRequest(
       fetchJson,
       e.YOUTUBE_API_KEY,

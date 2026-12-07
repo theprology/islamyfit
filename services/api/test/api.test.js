@@ -1434,8 +1434,9 @@ test("YouTube quota waits resume at allowance recovery rather than exponential e
       parseProfile("https://youtube.com/@quota"),
       availability("youtube", cfg),
     );
-    const now = Date.now(),
-      calledAt = now - 86340000;
+    const now = Date.now(), calledAt = now;
+    const {youtubeQuotaWindow} = await import("../src/youtube-quota-window.js");
+    const reset = youtubeQuotaWindow(now).end + 1000;
     db.prepare("INSERT INTO youtube_calls(at) VALUES(?)").run(calledAt);
     db.prepare("UPDATE creators SET failures=6 WHERE id=?").run(creator.id);
     const result = await syncCreator(db, cfg, creator.id, async () => {
@@ -1448,8 +1449,8 @@ test("YouTube quota waits resume at allowance recovery rather than exponential e
     const row = db.prepare("SELECT * FROM creators WHERE id=?").get(creator.id);
     assert.equal(row.state, "waiting_quota");
     assert.equal(row.failures, 6);
-    assert.equal(row.next_sync, calledAt + 86401000);
-    assert.equal(youtubeRetryAt(db, cfg, now + 120000), now + 120000);
+    assert.equal(row.next_sync, reset);
+    assert.equal(youtubeRetryAt(db, cfg, reset), reset);
     db.prepare(
       "UPDATE creators SET state='retrying',next_sync=? WHERE id=?",
     ).run(now + 86400000, creator.id);
@@ -1457,7 +1458,7 @@ test("YouTube quota waits resume at allowance recovery rather than exponential e
     assert.equal(
       db.prepare("SELECT next_sync FROM creators WHERE id=?").get(creator.id)
         .next_sync,
-      calledAt + 86401000,
+      reset,
     );
   } finally {
     db.close();

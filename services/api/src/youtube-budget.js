@@ -1,3 +1,4 @@
+import { youtubeQuotaWindow } from "./youtube-quota-window.js";
 import { request, SourceError } from "./adapters.js";
 const quotaMessage =
   "Daily import limit reached. Importing will resume automatically.";
@@ -8,10 +9,9 @@ const importLimit = (cfg, interactive) => {
   return interactive ? limit : limit - Math.min(30, Math.floor(limit / 100));
 };
 export function youtubeRetryAt(db, cfg, now = Date.now(), interactive = true) {
-  const limit = importLimit(cfg, interactive);
-  const row = db.prepare("SELECT at FROM youtube_calls WHERE at>=? ORDER BY at DESC LIMIT 1 OFFSET?")
-    .get(now - 86400000, limit - 1);
-  return row ? row.at + 86401000 : now;
+  const {start,end} = youtubeQuotaWindow(now);
+  const used = db.prepare("SELECT COUNT(*) n FROM youtube_calls WHERE at>=? AND at<?").get(start,end).n;
+  return used >= importLimit(cfg,interactive) ? end + 1000 : now;
 }
 // Older versions treated quota exhaustion as repeated connection failures,
 // which could leave sources sleeping long after their allowance recovered.
@@ -24,13 +24,13 @@ export function rescheduleYoutubeQuota(db, cfg) {
 }
 export function youtubeBudget(db, cfg, { interactive = false } = {}) {
   return async (url, options) => {
-    const now = Date.now();
+    const now = Date.now(), window = youtubeQuotaWindow(now);
     db.exec("BEGIN IMMEDIATE");
     try {
-      db.prepare("DELETE FROM youtube_calls WHERE at<?").run(now - 86400000);
+      db.prepare("DELETE FROM youtube_calls WHERE at<?").run(Math.min(window.start,now - 86400000));
       const limit = importLimit(cfg, interactive);
       if (
-        db.prepare("SELECT count(*) AS n FROM youtube_calls").get().n >= limit
+        db.prepare("SELECT count(*) AS n FROM youtube_calls WHERE at>=? AND at<?").get(window.start,window.end).n >= limit
       )
         throw Object.assign(new SourceError(quotaMessage, "waiting_quota"), {
           retryAt: youtubeRetryAt(db, cfg, now, interactive),
@@ -50,13 +50,13 @@ export function youtubeBudget(db, cfg, { interactive = false } = {}) {
 export function youtubeLiveBudget(db, cfg) {
   db.exec("CREATE TABLE IF NOT EXISTS youtube_live_calls(at INTEGER NOT NULL)");
   return async (url, options) => {
-    const now = Date.now();
+    const now = Date.now(), window = youtubeQuotaWindow(now);
     db.exec("BEGIN IMMEDIATE");
     try {
-      db.prepare("DELETE FROM youtube_live_calls WHERE at<?").run(now - 86400000);
-      db.prepare("DELETE FROM youtube_calls WHERE at<?").run(now - 86400000);
-      const used = db.prepare("SELECT COUNT(*) n FROM youtube_live_calls").get().n;
-      const total = db.prepare("SELECT COUNT(*) n FROM youtube_calls").get().n;
+      db.prepare("DELETE FROM youtube_live_calls WHERE at<?").run(Math.min(window.start,now - 86400000));
+      db.prepare("DELETE FROM youtube_calls WHERE at<?").run(Math.min(window.start,now - 86400000));
+      const used = db.prepare("SELECT COUNT(*) n FROM youtube_live_calls WHERE at>=? AND at<?").get(window.start,window.end).n;
+      const total = db.prepare("SELECT COUNT(*) n FROM youtube_calls WHERE at>=? AND at<?").get(window.start,window.end).n;
       if (used >= 720 || total >= dailyLimit(cfg) + 720)
         throw new SourceError("Live check allowance reached", "waiting_quota");
       db.prepare("INSERT INTO youtube_live_calls(at) VALUES(?)").run(now);
