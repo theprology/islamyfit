@@ -44,3 +44,25 @@ export function youtubeBudget(db, cfg, { interactive = false } = {}) {
     return request(url, options);
   };
 }
+
+// Bounded allowance for batched status checks; archive imports cannot consume it.
+// Also account these calls in the ordinary ledger, reducing subsequent imports.
+export function youtubeLiveBudget(db, cfg) {
+  db.exec("CREATE TABLE IF NOT EXISTS youtube_live_calls(at INTEGER NOT NULL)");
+  return async (url, options) => {
+    const now = Date.now();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare("DELETE FROM youtube_live_calls WHERE at<?").run(now - 86400000);
+      db.prepare("DELETE FROM youtube_calls WHERE at<?").run(now - 86400000);
+      const used = db.prepare("SELECT COUNT(*) n FROM youtube_live_calls").get().n;
+      const total = db.prepare("SELECT COUNT(*) n FROM youtube_calls").get().n;
+      if (used >= 720 || total >= dailyLimit(cfg) + 720)
+        throw new SourceError("Live check allowance reached", "waiting_quota");
+      db.prepare("INSERT INTO youtube_live_calls(at) VALUES(?)").run(now);
+      db.prepare("INSERT INTO youtube_calls(at) VALUES(?)").run(now);
+      db.exec("COMMIT");
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
+    return request(url, options);
+  };
+}

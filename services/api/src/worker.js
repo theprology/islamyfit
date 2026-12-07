@@ -1,3 +1,4 @@
+import { checkUserChannelLive } from "./user-channel-live.js";
 import { refreshCreatorCountries } from "./country-metadata.js";
 import { checkSnapchatAvailability } from "./snapchat-availability.js";
 import { discoverSnapchatPublic } from "./snapchat-discovery.js";
@@ -23,6 +24,16 @@ process.on("SIGTERM", () => {
 process.on("SIGINT", () => {
   stopping = true;
 });
+// Independent of long-running archive imports; only one live tick in flight.
+const liveLoop = (async () => {
+  while (!stopping) {
+    try {
+      const result = await checkUserChannelLive(db, cfg);
+      if (result.channels || result.checked) console.log(JSON.stringify({ userChannelLive: result }));
+    } catch { console.error("User channel live checks will retry."); }
+    for (let i = 0; i < 30 && !stopping; i++) await new Promise(r => setTimeout(r, 1000));
+  }
+})();
 console.log("Islamyfit synchronization worker started.");
 while (!stopping) {
   try {
@@ -84,4 +95,5 @@ while (!stopping) {
   for (let i = 0; i < 30 && !stopping; i++)
     await new Promise((r) => setTimeout(r, 1000));
 }
+await liveLoop;
 db.close();
