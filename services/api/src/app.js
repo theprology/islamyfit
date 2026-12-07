@@ -80,12 +80,31 @@ export function createApp(db, cfg) {
       error: "Please wait before creating another anonymous session.",
     },
   });
+  const submissionsPerUser = Math.max(1, Math.min(1000,
+    Math.floor(Number(cfg.env.CREATOR_SUBMISSIONS_PER_HOUR) || 300)));
+  const submissionsPerNetwork = Math.max(1, Math.min(5000,
+    Math.floor(Number(cfg.env.CREATOR_SUBMISSIONS_PER_IP_HOUR) || 600)));
+  const creatorNetworkLimit = rateLimit({
+    windowMs: 3600000,
+    limit: submissionsPerNetwork,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: { error: "Too many channel submissions from this network. Please try again later." },
+  });
   const creatorLimit = rateLimit({
     windowMs: 3600000,
-    limit: 15,
+    limit: submissionsPerUser,
+    keyGenerator: (req) => req.sessionId,
+    skipFailedRequests: true,
+    standardHeaders: "draft-8",
     legacyHeaders: false,
-    message: {
-      error: "Creator submission limit reached. Please try again later.",
+    handler(req, res) {
+      const seconds = Math.max(1, Math.ceil(((req.rateLimit.resetTime?.getTime() || Date.now() + 3600000) - Date.now()) / 1000));
+      const minutes = Math.ceil(seconds / 60);
+      res.status(429).json({
+        error: `You can add up to ${submissionsPerUser} channels per hour. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`,
+        retryAfterSeconds: seconds,
+      });
     },
   });
   function session(req, res, next) {
@@ -305,8 +324,9 @@ export function createApp(db, cfg) {
   app.post(
     "/api/creators",
     writeLimit,
-    creatorLimit,
     session,
+    creatorNetworkLimit,
+    creatorLimit,
     async (req, res) => {
       const { url } = input(
         z.object({ url: z.string().trim().min(8).max(4096) }),

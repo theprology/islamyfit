@@ -231,3 +231,25 @@ from build 83. Physical iPhone build 83 was not replaced during this server
 policy change. The last three-swipe immediate-playback gate remains failed
 on its third swipe as documented above; do not claim this catalog cleanup
 fixes that delay. App Store publication remains on hold.
+
+
+## Creator submission limit correction
+
+The user hit the old shared-IP creator limit of 15 submissions/hour while
+adding channels. The API now validates the guest identity before applying
+a 300/hour per-guest creator limiter, with a separate 600/hour per-network
+backstop and the existing 60/minute write limiter. Failed submissions are
+not counted against the guest hourly allowance. The hourly user-limit error
+includes retry minutes and retryAfterSeconds. Limits can be configured with
+CREATOR_SUBMISSIONS_PER_HOUR / CREATOR_SUBMISSIONS_PER_IP_HOUR.
+
+The API-only image 047b704540e0db8866a17de01260b74f45808055f0a50f3058b73e6c14fd9cd8
+was deployed; the in-memory old hourly block cleared. No creator/video data
+was deleted, no native or playback code changed, and the user-only/Snapchat
+policy is preserved. All 166 tests, TypeScript and lint pass. New tests cover
+16 newly submitted fixture channels, independent guests on one network,
+failed/unauthorized requests, retry information and the network backstop.
+Live validation used 16 successful repeat submissions of an existing
+user-added channel, with created=false every time; no test channels were
+added. The App Store was checked read-only and remains DEVELOPER_REJECTED
+with MANUAL release. No App Store upload, submission or release occurred.
