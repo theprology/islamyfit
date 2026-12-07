@@ -390,7 +390,20 @@ export function createApp(db, cfg) {
       const history = db.prepare("SELECT cursor FROM backfills WHERE creator_id=?").get(creatorId);
       const continuing = "Public videos will appear as they’re imported.";
       let importMessage = creator.message;
-      if (canStart && creator.state === "waiting_quota") {
+      if (!result.created) {
+        const already = "This creator is already added. ";
+        if (creator.state === "waiting_quota") {
+          importMessage = already + (history?.cursor === "done"
+            ? "New-upload checks will resume when the request allowance is available."
+            : "Their full available public video history will continue importing when the request allowance is available.");
+        } else if (!canStart || firstBatch?.error) {
+          importMessage = already + creator.message;
+        } else {
+          importMessage = already + (history?.cursor === "done" && !result.sourceUpdated
+            ? "New uploads are checked automatically."
+            : "Their full available public video history will continue importing automatically.");
+        }
+      } else if (canStart && creator.state === "waiting_quota") {
         importMessage = "Creator saved. Importing will resume automatically.";
       } else if (canStart && !firstBatch?.error) {
         if (!startNow) {

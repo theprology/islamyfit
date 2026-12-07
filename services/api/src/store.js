@@ -82,10 +82,20 @@ export function openStore(filename) {
   return db;
 }
 export function addCreator(db, profile, availability) {
-  const existing = db
+  const candidateId = profile.remoteId || profile.handle?.match(/^channel\/(UC[\w-]{22})$/)?.[1];
+  const youtubeId = profile.platform === "youtube" && /^UC[\w-]{22}$/.test(candidateId || "") ? candidateId : null;
+  let existing = (youtubeId && db.prepare("SELECT * FROM creators WHERE platform='youtube' AND remote_id=? ORDER BY created_at,id LIMIT 1").get(youtubeId)) || db
     .prepare("SELECT * FROM creators WHERE source_key=?")
     .get(profile.key);
   if (existing) {
+    if (youtubeId && existing.remote_id && existing.remote_id !== youtubeId)
+      throw Error("This profile points to a different channel. Please share the correct channel link.");
+    if ((youtubeId && !existing.remote_id) ||
+        (profile.name && existing.name === existing.handle)) {
+      db.prepare("UPDATE creators SET remote_id=COALESCE(remote_id,?),name=? WHERE id=?")
+        .run(youtubeId, profile.name && existing.name === existing.handle ? profile.name : existing.name, existing.id);
+      existing = db.prepare("SELECT * FROM creators WHERE id=?").get(existing.id);
+    }
     if (profile.sourceConfig) {
       let previous = {};
       try {
@@ -133,6 +143,7 @@ export function addCreator(db, profile, availability) {
     Date.now(),
     JSON.stringify(profile.sourceConfig || {}),
   );
+  if (youtubeId) db.prepare("UPDATE creators SET remote_id=? WHERE id=?").run(youtubeId, id);
   return {
     creator: db
       .prepare("SELECT * FROM creators WHERE source_key=?")

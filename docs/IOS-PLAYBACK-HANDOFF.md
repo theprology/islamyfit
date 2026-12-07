@@ -253,3 +253,45 @@ Live validation used 16 successful repeat submissions of an existing
 user-added channel, with created=false every time; no test channels were
 added. The App Store was checked read-only and remains DEVELOPER_REJECTED
 with MANUAL release. No App Store upload, submission or release occurred.
+
+
+## Shared-video creator recognition and duplicate-result message
+
+The user submitted a second video from an already-added creator and received
+a new-creator-style message. The live catalog did not show duplicate known
+YouTube identities or username/channel-ID aliases during the audit. The
+waiting_quota response branch was overriding the existing-creator message
+with generic Creator saved wording. Duplicate messages were also missing
+when platform authorization was required or an existing source was updated.
+
+The API now prioritizes created=false and always explicitly says This creator
+is already added, while explaining quota/access/history status. YouTube video
+resolution retains the official channel ID and channel title from the same
+existing metadata response. addCreator matches that stable ID against an
+existing username-based record, initializes known channel IDs immediately
+even while import quota is paused, and fills placeholder names without
+replacing the creator or resetting its history checkpoint. Display names
+alone never identify a creator. New ordinary channel discovery remains off.
+
+All 172 tests, TypeScript/lint and web export passed. Six focused regression
+tests cover two distinct YouTube videos with a quota-paused import, an
+existing @username alias, legacy missing channel IDs, full 130-video history
+continuation including both shared clips, different accounts with the same
+display name, and an existing TikTok username awaiting authorization. The
+full-history fixture was strengthened and its six tests rerun successfully.
+
+Live validation submitted two different real video links from Diyanet Center
+of America, whose existing record was @diyanetamerica. Both returned HTTP 200,
+created=false, the same original creator ID, and This creator is already
+added. New uploads are checked automatically. No test channel was created.
+The post-deployment audit still found no duplicate known identities/aliases,
+zero automatic channels and zero Snapchat channels.
+
+API image: 1ec61ab1b17af8050903f9a6e0f7ec9e03cf7649afe054666a86082f0d2b8cac.
+The backend message fix applies immediately to the installed phone because
+its existing Add creator screen displays the server message. The web dialog
+heading also distinguishes Creator already added from Creator added. That
+heading change is staged in native source for a future candidate; the phone
+still has build 83. No native install or App Store update was performed.
+All swipe/player/ownership/renderer files are unchanged. Store state was
+verified read-only as DEVELOPER_REJECTED with MANUAL release; hold persists.

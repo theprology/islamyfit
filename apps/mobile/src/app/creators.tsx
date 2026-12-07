@@ -17,19 +17,22 @@ export default function Creators() {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [success, setSuccess] = useState(""),
-    [resultVisible, setResultVisible] = useState(false);
+    [resultVisible, setResultVisible] = useState(false),
+    [alreadyAdded, setAlreadyAdded] = useState(false);
   const submit = async () => {
     if (!url.trim() || busy) return;
     setBusy(true);
     setResultVisible(false);
     setError("");
     setSuccess("");
+    setAlreadyAdded(false);
     try {
       const result = await api<{ creator: Creator; created: boolean; message?: string }>(
         "/api/creators",
         { method: "POST", body: JSON.stringify({ url: url.trim() }) },
         true,
       );
+      setAlreadyAdded(result.created === false);
       setSuccess(result.message || "Creator saved. Playable public videos appear as they are imported.");
       setUrl("");
     } catch (e) {
@@ -111,7 +114,7 @@ export default function Creators() {
                   ? "Checking your link…"
                   : error
                     ? "Could not add this link"
-                    : "Thank you for sharing"}
+                    : alreadyAdded ? "Creator already added" : "Creator added"}
               </Text>
               {busy ? (
                 <ActivityIndicator color={colors.ink} />

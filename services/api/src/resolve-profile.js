@@ -103,12 +103,18 @@ export async function resolveProfile(
           encodeURIComponent(videoId),
         { headers: { "X-Goog-Api-Key": cfg.env.YOUTUBE_API_KEY } },
       );
-      const owner = data.items?.[0]?.snippet?.channelId;
+      const snippet = data.items?.[0]?.snippet;
+      const owner = snippet?.channelId;
       if (!owner || !/^UC[\w-]{22}$/.test(owner))
         throw new Error(
           "This video is unavailable. Paste the creator’s public profile instead.",
         );
-      return parseProfile("https://www.youtube.com/channel/" + owner, allowed);
+      return {
+        ...parseProfile("https://www.youtube.com/channel/" + owner, allowed),
+        remoteId: owner,
+        ...(snippet.channelTitle ? { name: String(snippet.channelTitle).slice(0, 300) } : {}),
+        sharedVideoKeys: ["youtube:" + videoId],
+      };
     }
   }
   if (["facebook.com", "www.facebook.com", "m.facebook.com"].includes(host)) {
