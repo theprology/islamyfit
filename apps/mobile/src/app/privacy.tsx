@@ -44,8 +44,9 @@ export default function Privacy() {
             No email or password is requested. A random anonymous token is
             stored on this device to remember reactions and process reports. Our
             server stores reactions, submitted profiles, and removal decisions.
-            Viewing preferences and up to 200 recently viewed video IDs stay on
-            this device to reduce repeats. Request limits use your connection’s
+            Viewed video identifiers are saved on this device and linked to your
+            anonymous guest identity on our server to prevent repeats. Viewing
+            preferences stay on this device. Request limits use your connection’s
             IP address temporarily.
           </Text>
           <Text style={ui.body}>
@@ -60,7 +61,7 @@ export default function Privacy() {
             verify religious accuracy. Community reports can correct mistakes.
           </Text>
           <Text style={ui.body}>
-            Delete this device’s guest token and reactions below. Shared video
+            Delete this device’s guest token, reactions, and viewing history below. Shared video
             exclusions remain without your guest identity, so reported videos
             stay blocked. Other devices, original platform data and existing
             backups are not erased by this action.
@@ -74,7 +75,7 @@ export default function Privacy() {
           {confirmDelete ? (
             <View style={{ gap: 10 }}>
               <Notice>
-                This permanently deletes this guest identity and its reactions.
+                This permanently deletes this guest identity, reactions, and viewing history.
                 Continue?
               </Notice>
               <Button

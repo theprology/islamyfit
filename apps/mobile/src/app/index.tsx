@@ -6,7 +6,7 @@ import {
 } from "../lib/floating-playback";
 import SourcePage from "../components/SourcePage";
 import { countries } from "../lib/countries";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Platform,
   Animated,
@@ -34,7 +34,7 @@ import { canPrepareNext, inPlaybackLookahead, PLAYBACK_WINDOW_SIZE } from "../li
 import { Button } from "../components/ui";
 import { api, message, Reaction, Video, warmGuestSession } from "../lib/api";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { creatorLabel, mixFeed } from "../lib/feed";
+import { creatorLabel, mixFeed, unseenFeedItems, pruneRemovedFeed } from "../lib/feed";
 import { readWatchedVideos, rememberWatchedVideo } from "../lib/watched-videos";
 import {
   defaults,
@@ -127,7 +127,10 @@ export default function Feed() {
   const recentVideos = useRef<string[]>([]);
   const feedExclusions = useRef<string[]>([]);
   const watchedVideos = useRef(new Set<string>());
-  const watchedSnapshot = useRef<string[]>([]);
+  const blockedVideos = useRef(new Set<string>());
+  const removalCursor = useRef(0);
+  const pendingSeen = useRef(new Set<string>());
+  const writingSeen = useRef(false);
   const sharedPass = useRef(false);
   const [playingVideoId, setPlayingVideoId] = useState<string | null>(null);
   const feedGeneration = useRef(0);
@@ -158,14 +161,16 @@ export default function Feed() {
   const requestFeed = useCallback((url: string) => api<{
     items: Video[]; nextCursor: string | null; sharedPass?: boolean;
   }>(url, !live && !selectedCreator ? {
-    method: "POST", body: JSON.stringify({ watched: watchedSnapshot.current }),
-  } : {}), [live, selectedCreator]);
+    method: "POST", body: JSON.stringify({ watched: [...watchedVideos.current, ...skipped.current].slice(-100000) }),
+  } : {}, true), [live, selectedCreator]);
   const active = Math.min(activeIndex, Math.max(0, videos.length - 1));
   const list = useRef<FlatList<Video>>(null),
     loadingMore = useRef<number | null>(null);
   const skipped = useRef(new Set<string>());
   const dragStart = useRef<number | null>(null);
   const committedReel = useRef<number | null>(null);
+  const currentFeed = useRef({ videos, active, height });
+  useLayoutEffect(() => { currentFeed.current = { videos, active, height }; }, [videos, active, height]);
   const load = useCallback(
     async (quiet = false) => {
       if (!preferencesReady) return;
@@ -174,7 +179,6 @@ export default function Feed() {
       try {
         if (!quiet) {
           feedExclusions.current = selectedCreator ? [] : [...recentVideos.current];
-          watchedSnapshot.current = [...new Set([...watchedVideos.current, ...skipped.current])];
         }
         const feed = await requestFeed(
           `/api/feed?${filters}&exclude=${feedExclusions.current.join(",")}`,
@@ -190,7 +194,7 @@ export default function Feed() {
         } else {
           sharedPass.current = feed.sharedPass === true;
           setVideos(
-            mixFeed(feed.items.filter((v) => !skipped.current.has(v.id))),
+            mixFeed(unseenFeedItems(feed.items, watchedVideos.current, new Set([...blockedVideos.current, ...skipped.current]))),
           );
           setCursor(feed.nextCursor);
           dragStart.current = null;
@@ -223,6 +227,55 @@ export default function Feed() {
     );
     return () => sub.remove();
   }, []);
+  const removeBlocked = useCallback((identities: ReadonlySet<string>) => {
+    const previous = currentFeed.current;
+    const result = pruneRemovedFeed(previous.videos, previous.active, identities);
+    if (result.items === previous.videos) return;
+    committedReel.current = null;
+    dragStart.current = null;
+    setVideos(result.items);
+    setActive(result.active);
+    requestAnimationFrame(() => list.current?.scrollToOffset({ offset: result.active * previous.height, animated: false }));
+    if (result.exhausted) void load();
+  }, [load]);
+  useEffect(() => {
+    if (!focused || !appActive) return;
+    let cancelled = false, checking = false;
+    const refreshRemovals = async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        let hasMore = true;
+        while (hasMore && !cancelled) {
+          const result = await api<{ items: { watchKey: string; id: string | null }[]; cursor: number; hasMore: boolean }>(`/api/removals?after=${removalCursor.current}`);
+          if (cancelled) return;
+          result.items.forEach(v => { blockedVideos.current.add(v.watchKey); if (v.id) blockedVideos.current.add(v.id); });
+          removalCursor.current = result.cursor;
+          hasMore = result.hasMore;
+          if (result.items.length) removeBlocked(blockedVideos.current);
+        }
+      } catch { /* Retry without discarding already known global exclusions. */ }
+      finally { checking = false; }
+    };
+    void refreshRemovals();
+    const timer = setInterval(() => void refreshRemovals(), 2000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [focused, appActive, removeBlocked]);
+  useEffect(() => {
+    if (!focused || !appActive) return;
+    const flush = async () => {
+      if (writingSeen.current || !pendingSeen.current.size) return;
+      const keys = [...pendingSeen.current].slice(0, 128);
+      writingSeen.current = true;
+      try {
+        await api("/api/watched", { method: "POST", body: JSON.stringify({ keys }) }, true);
+        keys.forEach(key => pendingSeen.current.delete(key));
+      } catch { /* Local history remains durable and is also sent with feed requests. */ }
+      finally { writingSeen.current = false; }
+    };
+    const timer = setInterval(() => void flush(), 2000);
+    return () => clearInterval(timer);
+  }, [focused, appActive]);
   // Recheck all currently loaded identities, including pages beyond the first page.
   useEffect(() => {
     if (!focused || !appActive) return;
@@ -242,19 +295,14 @@ export default function Feed() {
           result.unavailable.forEach((id) => unavailable.add(id));
         }
         if (generation !== feedGeneration.current) return;
-        if (unavailable.size || refreshed.size)
-          setVideos((old) =>
-            old
-              .filter((v) => !unavailable.has(v.id))
-              .map((v) => refreshed.get(v.id) || v)
-              .filter((v) => !live || v.isLive),
-          );
+        if (unavailable.size) { unavailable.forEach(id => blockedVideos.current.add(id)); removeBlocked(blockedVideos.current); }
+        if (refreshed.size) setVideos(old => old.map(v => refreshed.get(v.id) || v).filter(v => !live || v.isLive));
       } catch {
         /* Keep the current feed during a temporary connection failure. */
       }
     }, 15000);
     return () => clearInterval(timer);
-  }, [videos, focused, appActive, live]);
+  }, [videos, focused, appActive, live, removeBlocked]);
   const more = useCallback(async () => {
     const generation = feedGeneration.current;
     if (!cursor || loadingMore.current === generation) return;
@@ -264,15 +312,7 @@ export default function Feed() {
         `/api/feed?${filters}&exclude=${feedExclusions.current.join(",")}&cursor=${encodeURIComponent(cursor)}`,
       );
       if (generation !== feedGeneration.current) return;
-      setVideos((old) => [
-        ...old,
-        ...mixFeed(
-          feed.items.filter(
-            (v) =>
-              !skipped.current.has(v.id) && !old.some((x) => x.id === v.id),
-          ),
-        ),
-      ]);
+      setVideos(old => [...old, ...mixFeed(unseenFeedItems(feed.items, watchedVideos.current, new Set([...blockedVideos.current, ...skipped.current]), old))]);
       setCursor(feed.nextCursor);
       setError("");
     } catch (e) {
@@ -310,8 +350,8 @@ export default function Feed() {
   useEffect(() => {
     if (!activeWatchKey || playingVideoId !== activeVideoId || !focused || !appActive ||
         watchedVideos.current.has(activeWatchKey)) return;
-    const timer = setTimeout(() => {
       watchedVideos.current.add(activeWatchKey);
+      pendingSeen.current.add(activeWatchKey);
       rememberWatchedVideo(activeWatchKey);
       if (activeVideoId) {
         recentVideos.current = [
@@ -320,8 +360,6 @@ export default function Feed() {
         ].slice(-200);
         void saveRecentVideos(recentVideos.current);
       }
-    }, 2000);
-    return () => clearTimeout(timer);
   }, [activeWatchKey, activeVideoId, playingVideoId, focused, appActive]);
   const toggleFavorite = (v: Video) => {
     if (!v.creatorId) return;
@@ -389,10 +427,13 @@ export default function Feed() {
     try {
       await api(
         `/api/videos/${report.id}/non-islamic`,
-        { method: "POST", body: JSON.stringify({ confirmed: true }) },
+        { method: "POST", body: JSON.stringify({ confirmed: true, watchKey: report.watchKey }) },
         true,
       );
-      setVideos((old) => old.filter((v) => v.id !== report.id));
+      blockedVideos.current.add(report.id);
+      if (report.watchKey) blockedVideos.current.add(report.watchKey);
+      skipped.current.add(report.id);
+      removeBlocked(blockedVideos.current);
       setNotice(
         "Removed from everyone’s feed. Thank you for helping keep Islamyfit relevant.",
       );

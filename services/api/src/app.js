@@ -1,3 +1,4 @@
+import { rememberSeen, removalPage } from "./viewer-history.js";
 import { snapchatWebMedia, snapchatWebPlayer } from "./snapchat-web-player.js";
 import { bannedSharedVideo, sharedLinkHash } from "./shared-video.js";
 import { snapchatAuthRoutes } from "./snapchat-auth.js";
@@ -37,6 +38,7 @@ export function createApp(db, cfg) {
         "INSERT OR IGNORE INTO removal_aliases(alias_hash,source_key) VALUES(?,?)",
       ).run(alias, v.source_key);
   }
+  db.exec("UPDATE videos SET available=0 WHERE source_key IN (SELECT source_key FROM removals) OR 'watch:'||feed_rank('watched',source_key) IN (SELECT source_key FROM removals)");
   quarantineUnchecked(db, cfg);
   const app = express();
   app.disable("x-powered-by");
@@ -212,6 +214,8 @@ export function createApp(db, cfg) {
       )
     )
       return res.status(400).json({ error: "Invalid creator selection." });
+    const viewerSession = optionalSession(req);
+    rememberSeen(db, viewerSession, watched);
     let result;
     try {
       result = feedPage(db, cfg, {
@@ -222,6 +226,7 @@ export function createApp(db, cfg) {
         countries,
         exclude,
         watched,
+        sessionId: viewerSession,
         drainShared: req.method === "POST",
         favorites,
         creator,
@@ -242,6 +247,18 @@ export function createApp(db, cfg) {
   };
   app.get("/api/feed", feed);
   app.post("/api/feed", writeLimit, feed);
+  const historyLimit = rateLimit({ windowMs: 60000, limit: 120, standardHeaders: "draft-8", legacyHeaders: false });
+  app.post("/api/watched", historyLimit, session, (req, res) => {
+    const { keys } = input(z.object({ keys: z.array(z.string().regex(/^(?:[a-f0-9]{64}|[a-f0-9-]{36})$/)).max(128) }), req);
+    rememberSeen(db, req.sessionId, keys);
+    res.json({ saved: true });
+  });
+  app.get("/api/removals", (req, res) => {
+    const raw = String(req.query.after ?? "0");
+    const after = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(after)) return res.status(400).json({ error: "Invalid removal cursor." });
+    res.json(removalPage(db, after));
+  });
   app.get("/api/videos/:id/availability", (req, res) =>
     res
       .status(visibleVideo(db, req.params.id, cfg.aiFiltering, cfg.hideSnapchatFeed) ? 200 : 404)
@@ -401,13 +418,17 @@ export function createApp(db, cfg) {
     );
   });
   app.post("/api/videos/:id/non-islamic", writeLimit, session, (req, res) => {
-    input(z.object({ confirmed: z.literal(true) }), req);
+    const { watchKey } = input(z.object({ confirmed: z.literal(true), watchKey: z.string().regex(/^[a-f0-9]{64}$/).optional() }), req);
     const v = db.prepare("SELECT * FROM videos WHERE id=?").get(req.params.id);
-    if (!v) return res.status(404).json({ error: "Video not found." });
+    if (!v && !watchKey) return res.status(404).json({ error: "Video not found." });
+    // A loaded card can outlive its expiring metadata row. Its stable watch key
+    // still lets a confirmed report ban that source permanently.
+    const removedSource = v?.source_key || "watch:" + watchKey;
     db.prepare(
       "INSERT OR IGNORE INTO removals(source_key,session_id,created_at,reason) VALUES(?,?,?,?)",
-    ).run(v.source_key, req.sessionId, Date.now(), "non-islamic");
-    const alias = sharedLinkHash(v.url);
+    ).run(removedSource, req.sessionId, Date.now(), "non-islamic");
+    if (v) db.prepare("UPDATE videos SET available=0 WHERE source_key=?").run(v.source_key);
+    const alias = v ? sharedLinkHash(v.url) : null;
     if (alias)
       db.prepare(
         "INSERT OR IGNORE INTO removal_aliases(alias_hash,source_key) VALUES(?,?)",

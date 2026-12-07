@@ -46,19 +46,19 @@
         <p>
           You can watch without an account. To remember reactions and process
           reports, the app stores a random guest token on your device. The
-          server stores its hash, an internal guest identifier, creation time
-          and reactions. Connection IP addresses are used for temporary request
+          server stores its hash, an internal guest identifier, creation time,
+          reactions and viewed video identifiers. Connection IP addresses are used for temporary request
           limits. Hosting and security systems may retain technical logs.
         </p>
       </section>
       <section>
-        <h2>Viewing preferences and recent videos</h2>
+        <h2>Viewing preferences and viewed videos</h2>
         <p>
-          Country and language preferences and the videos you watch are saved
-          on your device. Video identifiers are sent with feed requests to
-          exclude repeats. Islamyfit does not save those identifiers as a
-          server-side viewing history. Deleting guest data clears the saved
-          video identifiers.
+          Country and language preferences are saved on your device. Viewed
+          video identifiers are saved on your device and on our server under
+          your anonymous guest identity to prevent repeats, including after
+          reopening the app. Deleting guest data clears this viewing history
+          from the device and the active server database.
         </p>
       </section>
       <section>
@@ -100,7 +100,7 @@
           also hold infrastructure backups. Unrefreshed imported video metadata
           expires from the active library after 30 days. Public creator records,
           screening records and video exclusion identifiers remain while used to
-          operate the service. Guest identities and reactions remain until
+          operate the service. Guest identities, reactions and viewing history remain until
           deleted; they do not currently have a scheduled automatic expiry.
           Existing backups may contain earlier data and are not immediately
           erased by guest deletion.
@@ -110,8 +110,9 @@
         <h2>Deleting guest data</h2>
         <p>
           Open <a href="/privacy">guest data settings</a> and choose Delete my guest data, then Confirm
-          deletion. This deletes the current guest identity and its reactions
-          from the active database and clears the token on that device. Shared
+          deletion. This deletes the current guest identity, its reactions and viewing history
+          from the active database and clears the token and viewed video
+          identifiers on that device. Shared
           exclusion entries are detached from that guest identity so reported
           videos stay blocked. Public creator-profile submissions are shared
           records, not a private account library. This action does not delete

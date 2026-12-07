@@ -20,6 +20,7 @@ export function openStore(filename) {
     CREATE TABLE IF NOT EXISTS import_queue (source_key TEXT PRIMARY KEY,payload TEXT NOT NULL,fingerprint TEXT NOT NULL,created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS content_checks (source_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, decision TEXT NOT NULL, model TEXT NOT NULL, checked_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS viewer_seen (session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,watch_key TEXT NOT NULL,seen_at INTEGER NOT NULL,PRIMARY KEY(session_id,watch_key));
     CREATE TABLE IF NOT EXISTS creators (id TEXT PRIMARY KEY, source_key TEXT UNIQUE NOT NULL, platform TEXT NOT NULL, handle TEXT NOT NULL, url TEXT NOT NULL, name TEXT NOT NULL, remote_id TEXT, state TEXT NOT NULL, message TEXT NOT NULL, last_sync INTEGER, next_sync INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, lease_until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, source_key TEXT UNIQUE NOT NULL, creator_id TEXT REFERENCES creators(id), platform TEXT NOT NULL, remote_id TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', url TEXT NOT NULL, thumbnail TEXT, published_at INTEGER NOT NULL, imported_at INTEGER NOT NULL, demo INTEGER NOT NULL DEFAULT 0, available INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS removals (source_key TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), created_at INTEGER NOT NULL, reason TEXT NOT NULL);
@@ -154,10 +155,13 @@ export function sourceIdentity(video) {
   }
   return `${video.platform}:${video.remoteId}`;
 }
+export function sourceIsRemoved(db, key) {
+  return Boolean(db.prepare("SELECT 1 FROM removals WHERE source_key IN (?,?)").get(key, "watch:" + hash("watched:" + key)));
+}
 export function saveVideo(db, video) {
   const key = sourceIdentity(video);
   // Source identity is immutable: a repeat import can never undo a community removal.
-  if (db.prepare("SELECT 1 FROM removals WHERE source_key=?").get(key))
+  if (sourceIsRemoved(db, key))
     return false;
   const existing = db
     .prepare("SELECT title,description FROM videos WHERE source_key=?")
@@ -245,7 +249,7 @@ export function publicVideo(db, row, sessionId) {
 export function visibleVideo(db, id, filtering = false, hideSnapchat = false) {
   return db
     .prepare(
-      `SELECT * FROM videos WHERE ${filtering ? "(demo=1 OR source_key IN (SELECT source_key FROM content_checks WHERE decision='allow')) AND" : ""} ${hideSnapchat ? "platform!='snapchat' AND" : ""} id=? AND broadcast_status!='upcoming' AND available=1 AND (platform!='snapchat' OR source_key IN (SELECT source_key FROM playback_checks WHERE playable=1)) AND (demo=1 OR imported_at>unixepoch('now')*1000-2592000000) AND source_key NOT IN (SELECT source_key FROM removals) AND source_key NOT IN (SELECT source_key FROM playback_checks WHERE playable=0)`,
+      `SELECT * FROM videos WHERE ${filtering ? "(demo=1 OR source_key IN (SELECT source_key FROM content_checks WHERE decision='allow')) AND" : ""} ${hideSnapchat ? "platform!='snapchat' AND" : ""} id=? AND broadcast_status!='upcoming' AND available=1 AND (platform!='snapchat' OR source_key IN (SELECT source_key FROM playback_checks WHERE playable=1)) AND (demo=1 OR imported_at>unixepoch('now')*1000-2592000000) AND source_key NOT IN (SELECT source_key FROM removals) AND 'watch:'||feed_rank('watched',source_key) NOT IN (SELECT source_key FROM removals) AND source_key NOT IN (SELECT source_key FROM playback_checks WHERE playable=0)`,
     )
     .get(id);
 }
@@ -297,7 +301,7 @@ export function publishQueuedCommunityVideos(db, cfg) {
       `SELECT q.payload FROM import_queue q
        JOIN worker_state w ON w.key='user-import:' || json_extract(q.payload,'$.creatorId')
        LEFT JOIN playback_checks p ON p.source_key=q.source_key
-       WHERE q.source_key NOT IN (SELECT source_key FROM removals)
+       WHERE q.source_key NOT IN (SELECT source_key FROM removals) AND 'watch:'||feed_rank('watched',q.source_key) NOT IN (SELECT source_key FROM removals)
          AND COALESCE(p.playable, 1)=1
          AND ((json_extract(q.payload,'$.platform')!='snapchat'
            AND json_extract(q.payload,'$.playback.kind') IS NOT 'youtube') OR p.playable=1)
@@ -314,7 +318,7 @@ export function publishQueuedCommunityVideos(db, cfg) {
 
 export function queueVideo(db, video, cfg) {
   const key = sourceIdentity(video);
-  if (db.prepare("SELECT 1 FROM removals WHERE source_key=?").get(key))
+  if (sourceIsRemoved(db, key))
     return false;
   const fingerprint = metadataFingerprint(video, cfg);
   const cached = db

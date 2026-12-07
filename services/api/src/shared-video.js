@@ -1,4 +1,4 @@
-import { hash } from "./store.js";
+import { hash, sourceIsRemoved } from "./store.js";
 import { snapchatLink } from "./snapchat-source.js";
 // Stable source IDs, not URL spelling or tracking parameters, identify bans.
 export function sharedVideoKey(value) {
@@ -54,7 +54,7 @@ export function bannedSharedVideo(db, value, keys = []) {
     [key, ...keys]
       .filter(Boolean)
       .some((k) =>
-        db.prepare("SELECT 1 FROM removals WHERE source_key=?").get(k),
+        sourceIsRemoved(db, k),
       ) ||
     !!db
       .prepare(

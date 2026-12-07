@@ -73,3 +73,64 @@ Build 76 used the normal all-platform feed and real HTTPS server embed pages, wi
 Release version 1.0.1, build 77 removes the QA logger, frame observer, WebView debugging option and feed-order/filter instrumentation. It retains the normal feed and server embed path. Installed build 77 was verified on the same physical phone. A final three-forward-swipe UI/audio check reached three adjacent YouTube clips (OnePath Network, Reverted Muslims, Say Subhanallah), each starting without Play taps or an observed loading delay; actual audio-output captures contained sound in all three (RMS -14.22, -18.02, -16.01 dBFS). These final UI checks do not provide new numeric frame timings; the quantified production-path timings above are from build 76. The iPhone and App Store exports of build 77 have identical main.jsbundle SHA-256 7849ffce38efec75757257dd032a9b00dc4b24f8928bf2401f6cbe135a17034f.
 
 All 146 tests, TypeScript, mobile lint and diff whitespace checks passed. Only after the physical-device passes, App Store version 1.0.1 was linked to build 77 and submitted. The verified submission state is WAITING_FOR_REVIEW; it is not a claim that Apple has approved or publicly released it. Public version 1.0/build 40 remains the existing store version until approval/release.
+
+## Publication hold requested by the user
+
+After the build 77 review submission, the user asked to wait because additional issues still need fixing. Review cancellation completed: version 1.0.1 is DEVELOPER_REJECTED and the review submission is COMPLETE. Version 1.0.1 was switched to releaseType MANUAL and that setting was verified. Do not resume publication based on the earlier swipe-test pass while this hold remains in force. The physical phone still has build 77; the server renderer is deployed. This hold concerns App Store publication, not a claim that the backend was rolled back.
+
+
+## Feed correctness follow-up (build 82, publication remains held)
+
+Playback is frozen: Player.tsx, audio-ownership.ts, exclusive-playback.ts,
+provider-chrome.ts, youtube-player.js and player-loading.js are byte-identical
+to the verified playback build. Do not undo prepared-frame playback.
+
+The user demonstrated Reviver of islam's AI Muslimah clip showing
+Sahih al-Bukhari 1412. Phone viewing history and its thumbnail identify
+YouTube WT2c_NLJaVQ, video f091112b-e039-435c-bca1-3b0a3699180e.
+It had no tombstone; it has now been reported with user authorization and
+verified unavailable through the public API. Previously reported 8hC1Q9Xxe1c
+shows the same teal character but Bukhari 5645, a different upload. Identical
+titles/characters alone do not establish duplicate video content.
+
+Feed changes: v3 full-library creator-balanced independent seeded shuffles,
+no Shorts/community-only front tier; anonymous server-side stable seen keys
+plus durable device history; record seen on actual playback without the old
+two-second threshold; reject late page responses containing seen or blocked
+identities; two-second global removal deltas prune cached cards while
+preserving the current selection; stale-card reports accept the stable watch
+key after metadata replacement, and imports/shared links honor those bans.
+Privacy copy reflects anonymous server-side viewing history and deletion.
+
+All 153 API/unit tests, mobile TypeScript and lint pass. A copy of the live
+37,200-video database passed six pages/180 unique clips with growing history,
+global bans, persistent viewer history and independent ordering. This is not
+proof of exact video duration: title labels were used only to check that
+non-Shorts-labelled videos are present; the old hard Shorts tier is removed.
+App Store publication remains explicitly on hold.
+
+Builds 79–81 explored preserving Home across About navigation after a
+stop-acknowledgement error was observed with the original replace navigation.
+The navigation experiment did not meet acceptance (scrolling failed after
+return) and was fully reverted. Build 82 retains the original Shell and focus
+behavior, as well as every frozen playback file. The separate About/Home
+stop-acknowledgement issue remains a known limitation; do not describe this
+feed fix as resolving that lifecycle issue or as App Store-ready.
+
+Final installed candidate: iOS 1.0.1 build 82, verified with devicectl.
+Three consecutive manual forward swipes (no Play taps, reverse navigation,
+video skips or automatic advancement in the sequence): Sans Concessions ->
+Noori -> Digital Mimbar -> Islamic Life Media. Each destination started
+automatically and continued moving; four-second iPhone Mirroring audio-only
+captures measured -14.39, -16.75 and -15.61 dBFS RMS respectively. Exact
+swipe-to-first-moving-frame times were NOT instrumented on build 82; do not
+reuse build 76's 126/135/164 ms as build 82 measurements or claim a new
+zero-delay timing pass. Incoming previews were black during part of swipes
+2 and 3, before the video was fully selected; this check does not establish
+when their first moving frames appeared. Publication remains held.
+
+The phone's 212 saved stable viewing keys all matched one anonymous server
+history; a fresh 30-item feed for that same identity, without resending the
+client history, contained zero seen keys. All 45 reported source entries were
+verified unavailable. Matching web feed/privacy assets were deployed with
+previous assets and a full directory backup retained.

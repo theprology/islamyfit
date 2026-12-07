@@ -83,7 +83,7 @@ test("credential-free sources are honest about missing access", () => {
   assert.equal(availability("tiktok", cfg).state, "needs_authorization");
   assert.equal(availability("snapchat", cfg).state, "needs_configuration");
 });
-test("the feed shows identified Shorts early, then continues into longer videos", async (t) => {
+test("the feed includes both Shorts and full videos without a format-only pool", async (t) => {
   const { call, db } = await server(t);
   const creator = addCreator(db, parseProfile("https://youtube.com/@shortsfixture"), {
     state: "ready", message: "",
@@ -95,12 +95,11 @@ test("the feed shows identified Shorts early, then continues into longer videos"
     });
   }
   const first = await call("/api/feed?platform=youtube&limit=1");
-  assert.equal(first.data.items[0]?.title, "A short reminder #Shorts");
   const second = await call("/api/feed?platform=youtube&limit=1&cursor=" + first.data.nextCursor);
-  assert.equal(second.data.items[0]?.title, "A full lecture");
+  assert.deepEqual([...first.data.items, ...second.data.items].map(v=>v.title).sort(), ["A full lecture", "A short reminder #Shorts"]);
 });
 
-test("the feed exhausts shared creators before falling back to automatically discovered videos", async (t) => {
+test("the shuffled feed includes shared and discovered creators in one library", async (t) => {
   const { call, db } = await server(t);
   for (const [handle, shared] of [["sharedone", true], ["sharedtwo", true], ["sharedthree", true], ["automatic", false]]) {
     const { creator } = addCreator(db, parseProfile("https://youtube.com/@" + handle), { state: "ready", message: "" });
@@ -115,11 +114,10 @@ test("the feed exhausts shared creators before falling back to automatically dis
   const first = await call("/api/feed?platform=youtube&limit=2");
   const second = await call("/api/feed?platform=youtube&limit=2&cursor=" + first.data.nextCursor);
   const titles = [...first.data.items, ...second.data.items].map((clip) => clip.title);
-  assert.deepEqual(titles.slice(0, 3).sort(), ["sharedone", "sharedthree", "sharedtwo"]);
-  assert.equal(titles[3], "automatic");
+  assert.deepEqual(titles.sort(), ["automatic", "sharedone", "sharedthree", "sharedtwo"]);
 });
 
-test("a saved watch history exhausts shared reels before showing automatic videos", async (t) => {
+test("saved watch history excludes seen clips without restricting the unseen library to shared reels", async (t) => {
   const { call, db } = await server(t);
   const { creator } = addCreator(db, parseProfile("https://youtube.com/@historyfirst"), { state: "ready", message: "" });
   for (const remoteId of ["watched", "unwatched", "automatic"]) {
@@ -133,15 +131,14 @@ test("a saved watch history exhausts shared reels before showing automatic video
   const watched = initial.data.items.find((video) => video.title === "watched").watchKey;
   const unwatched = initial.data.items.find((video) => video.title === "unwatched").watchKey;
   const first = await call("/api/feed?platform=youtube&limit=1", "POST", { watched: [watched] });
-  assert.equal(first.data.items[0].title, "unwatched");
-  assert.equal(first.data.sharedPass, true);
-  assert.equal(first.data.nextCursor, null);
+  assert.notEqual(first.data.items[0].title, "watched");
+  assert.equal(first.data.sharedPass, false);
   const skippedAndReopened = await call("/api/feed?platform=youtube", "POST", { watched: [watched] });
-  assert.deepEqual(skippedAndReopened.data.items.map((video) => video.title), ["unwatched"]);
+  assert.deepEqual(skippedAndReopened.data.items.map((video) => video.title).sort(), ["automatic", "unwatched"]);
   const reopen = await call("/api/feed?platform=youtube", "POST", { watched: [watched, unwatched] });
   assert.deepEqual(reopen.data.items.map((video) => video.title), ["automatic"]);
   const otherGuest = await call("/api/feed?platform=youtube", "POST", { watched: [] });
-  assert.deepEqual(otherGuest.data.items.map((video) => video.title).sort(), ["unwatched", "watched"]);
+  assert.deepEqual(otherGuest.data.items.map((video) => video.title).sort(), ["automatic", "unwatched", "watched"]);
 });
 
 test("feed is public, paginated without overlap, and invalid cursor is rejected", async (t) => {

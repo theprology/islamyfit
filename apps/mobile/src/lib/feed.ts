@@ -37,3 +37,30 @@ export function shortSwipeDestination(
   const destination = origin + Math.sign(distance);
   return destination >= 0 && destination < count ? destination : null;
 }
+
+export function isKnownVideo(video: Video, identities: ReadonlySet<string>) {
+  return identities.has(video.id) || Boolean(video.watchKey && identities.has(video.watchKey));
+}
+
+// Apply the newest history to responses that may have been requested earlier.
+// Existing timeline entries remain available for deliberate back navigation.
+export function unseenFeedItems(items: Video[], seen: ReadonlySet<string>, blocked: ReadonlySet<string>, existing: Video[] = []) {
+  const known = new Set<string>();
+  existing.forEach(v => { known.add(v.id); if (v.watchKey) known.add(v.watchKey); });
+  return items.filter(v => {
+    if (isKnownVideo(v, seen) || isKnownVideo(v, blocked) || isKnownVideo(v, known)) return false;
+    known.add(v.id); if (v.watchKey) known.add(v.watchKey);
+    return true;
+  });
+}
+
+export function pruneRemovedFeed(items: Video[], active: number, blocked: ReadonlySet<string>) {
+  const current = items[active];
+  const kept = items.filter(v => !isKnownVideo(v, blocked));
+  if (kept.length === items.length) return { items, active, exhausted: false };
+  const preserved = current ? kept.findIndex(v => v.id === current.id) : -1;
+  if (preserved >= 0) return { items: kept, active: preserved, exhausted: false };
+  const before = items.slice(0, active).filter(v => !isKnownVideo(v, blocked)).length;
+  if (before >= kept.length) return { items: [], active: 0, exhausted: true };
+  return { items: kept, active: before, exhausted: false };
+}

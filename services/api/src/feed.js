@@ -1,3 +1,4 @@
+import { shuffledFeedPage } from "./shuffled-feed.js";
 import { hash } from "./store.js";
 import { randomBytes } from "node:crypto";
 
@@ -18,6 +19,8 @@ export function feedPage(
     favorites = [],
     creator = null,
     live = false,
+    sessionId = null,
+    shuffleSeed = null,
   },
 ) {
   countries = [...new Set(countries)].sort();
@@ -37,12 +40,15 @@ export function feedPage(
   )
     throw Error("Invalid favorites.");
   const preferenceKey = hash(JSON.stringify({ favorites, creator }));
+  const currentOptions = { limit, platform, cursor, language, countries, exclude, watched, favorites, creator, live, sessionId, shuffleSeed };
+  if (!cursor) return shuffledFeedPage(db, cfg, currentOptions);
   let boundary = null;
   if (cursor) {
     try {
       boundary = JSON.parse(
         Buffer.from(String(cursor), "base64url").toString(),
       );
+      if (boundary.v === 3) return shuffledFeedPage(db, cfg, currentOptions);
       if (boundary.v === 2) {
         if (
           !/^[a-f0-9]{16}$/.test(boundary.seed) ||
@@ -77,7 +83,7 @@ export function feedPage(
     "available=1",
     "(platform!='snapchat' OR source_key IN (SELECT source_key FROM playback_checks WHERE playable=1))",
     "(demo=1 OR imported_at>unixepoch('now')*1000-2592000000)",
-    "source_key NOT IN (SELECT source_key FROM removals)",
+    "source_key NOT IN (SELECT source_key FROM removals) AND 'watch:'||feed_rank('watched',source_key) NOT IN (SELECT source_key FROM removals)",
     "source_key NOT IN (SELECT source_key FROM playback_checks WHERE playable=0)",
     "broadcast_status!='upcoming'",
   ];
