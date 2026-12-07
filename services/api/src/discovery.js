@@ -3,7 +3,7 @@ import { discoverYouTube } from "./adapters.js";
 import { parseProfile, availability } from "./platforms.js";
 import { addCreator } from "./store.js";
 export async function discover(db, cfg, search = discoverYouTube) {
-  if (cfg.env.DISCOVERY_ENABLED !== "true" || !cfg.env.YOUTUBE_API_KEY) return;
+  if (cfg.env.USER_IMPORTS_ONLY === "true" || cfg.env.DISCOVERY_ENABLED !== "true" || !cfg.env.YOUTUBE_API_KEY) return;
   // Keep discovering new creators even if a few large archives fill the queue.
   if (
     cfg.aiFiltering &&

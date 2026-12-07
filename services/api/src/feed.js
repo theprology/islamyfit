@@ -82,11 +82,13 @@ export function feedPage(
   const clauses = [
     "available=1",
     "(platform!='snapchat' OR source_key IN (SELECT source_key FROM playback_checks WHERE playable=1))",
-    "(demo=1 OR imported_at>unixepoch('now')*1000-2592000000)",
+    "(demo=1 OR imported_at>unixepoch('now')*1000-2592000000 OR EXISTS(SELECT 1 FROM worker_state history WHERE history.key='user-import:'||videos.creator_id))",
     "source_key NOT IN (SELECT source_key FROM removals) AND 'watch:'||feed_rank('watched',source_key) NOT IN (SELECT source_key FROM removals)",
     "source_key NOT IN (SELECT source_key FROM playback_checks WHERE playable=0)",
     "broadcast_status!='upcoming'",
   ];
+  if (cfg.env?.USER_IMPORTS_ONLY === "true")
+    clauses.push("EXISTS(SELECT 1 FROM worker_state submitted WHERE submitted.key='user-import:'||videos.creator_id)");
   if (cfg.aiFiltering)
     clauses.push(
       "(demo=1 OR source_key IN (SELECT source_key FROM content_checks WHERE decision='allow'))",

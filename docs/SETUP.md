@@ -72,3 +72,15 @@ No AI calls exist. Operating costs can include API usage, a small server/disk/ba
 Each source check reads a newest page and, while available, an older backfill page. Backfills restart after reaching the end to refresh metadata over time. Provider history limits still apply; new content is eventual, not guaranteed instantaneous. Large channel counts require higher intervals/approved quotas; this is not a promise of unlimited free aggregation.
 
 Metadata older than 30 days without refresh is excluded from the feed and purged by the worker (including associated reactions). Minimal exclusion identities remain so reported sources stay blocked. Provider-specific retention/contract requirements still need to be checked during account approval.
+
+
+### User-submitted sources only
+
+The current production policy keeps `USER_IMPORTS_ONLY=true`,
+`DISCOVERY_ENABLED=false`, `DISABLE_SNAPCHAT_IMPORTS=true`, and
+`ENABLE_SNAPCHAT_PUBLIC=false`. Discovery, live discovery and Snapchat
+discovery cannot run under user-only mode even if old flags are enabled.
+Only explicitly user-submitted channels synchronize. Their full accessible
+public history resumes across bounded worker runs and provider quota pauses;
+their imported archive is exempt from the old 30-day metadata expiry.
+Keep report bans and stable watched keys when clearing an automatic catalog.

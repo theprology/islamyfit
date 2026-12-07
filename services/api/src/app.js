@@ -144,7 +144,7 @@ export function createApp(db, cfg) {
       demo: cfg.demo,
       donationEnabled: !!cfg.donationUrl,
       donationUrl: /^https:\/\//.test(cfg.donationUrl) ? cfg.donationUrl : null,
-      platforms: PLATFORMS.map((p) => ({
+      platforms: PLATFORMS.filter(p => p.id !== "snapchat" || cfg.env.DISABLE_SNAPCHAT_IMPORTS !== "true").map((p) => ({
         id: p.id,
         name: p.name,
         mode: p.mode,
@@ -312,6 +312,13 @@ export function createApp(db, cfg) {
         z.object({ url: z.string().trim().min(8).max(4096) }),
         req,
       );
+      if (cfg.env.DISABLE_SNAPCHAT_IMPORTS === "true") {
+        try {
+          const host = new URL(url).hostname.toLowerCase();
+          if (host === "snapchat.com" || host.endsWith(".snapchat.com"))
+            return res.status(400).json({ error: "Snapchat imports have been removed from Islamyfit." });
+        } catch { /* Link validation below provides the normal error. */ }
+      }
       if (bannedSharedVideo(db, url))
         return res.status(409).json({
           error:
@@ -326,6 +333,8 @@ export function createApp(db, cfg) {
           : e.message;
         return res.status(400).json({ error });
       }
+      if (profile.platform === "snapchat" && cfg.env.DISABLE_SNAPCHAT_IMPORTS === "true")
+        return res.status(400).json({ error: "Snapchat imports have been removed from Islamyfit." });
       if (bannedSharedVideo(db, url, profile.sharedVideoKeys || []))
         return res.status(409).json({
           error:

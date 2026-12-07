@@ -249,7 +249,7 @@ export function publicVideo(db, row, sessionId) {
 export function visibleVideo(db, id, filtering = false, hideSnapchat = false) {
   return db
     .prepare(
-      `SELECT * FROM videos WHERE ${filtering ? "(demo=1 OR source_key IN (SELECT source_key FROM content_checks WHERE decision='allow')) AND" : ""} ${hideSnapchat ? "platform!='snapchat' AND" : ""} id=? AND broadcast_status!='upcoming' AND available=1 AND (platform!='snapchat' OR source_key IN (SELECT source_key FROM playback_checks WHERE playable=1)) AND (demo=1 OR imported_at>unixepoch('now')*1000-2592000000) AND source_key NOT IN (SELECT source_key FROM removals) AND 'watch:'||feed_rank('watched',source_key) NOT IN (SELECT source_key FROM removals) AND source_key NOT IN (SELECT source_key FROM playback_checks WHERE playable=0)`,
+      `SELECT * FROM videos WHERE ${filtering ? "(demo=1 OR source_key IN (SELECT source_key FROM content_checks WHERE decision='allow')) AND" : ""} ${hideSnapchat ? "platform!='snapchat' AND" : ""} id=? AND broadcast_status!='upcoming' AND available=1 AND (platform!='snapchat' OR source_key IN (SELECT source_key FROM playback_checks WHERE playable=1)) AND (demo=1 OR imported_at>unixepoch('now')*1000-2592000000 OR EXISTS(SELECT 1 FROM worker_state history WHERE history.key='user-import:'||videos.creator_id)) AND source_key NOT IN (SELECT source_key FROM removals) AND 'watch:'||feed_rank('watched',source_key) NOT IN (SELECT source_key FROM removals) AND source_key NOT IN (SELECT source_key FROM playback_checks WHERE playable=0)`,
     )
     .get(id);
 }

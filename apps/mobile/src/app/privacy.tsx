@@ -56,9 +56,10 @@ export default function Privacy() {
             data collection.
           </Text>
           <Text style={ui.body}>
-            An AI model on our server screens video titles and descriptions for
-            Islamic topics before import. It does not inspect the full video or
-            verify religious accuracy. Community reports can correct mistakes.
+            Users choose the public channels and videos added to Islamyfit.
+            Automatic channel discovery is disabled. User-submitted sources are
+            imported without AI topic approval. Community reports remove
+            unrelated videos for everyone.
           </Text>
           <Text style={ui.body}>
             Delete this device’s guest token, reactions, and viewing history below. Shared video

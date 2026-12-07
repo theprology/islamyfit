@@ -1,7 +1,7 @@
 import { metadataFingerprint, saveVideo } from "./store.js";
 export const filterVersion = "islamic-topics-v1";
 export async function filterPending(db, cfg, fetcher = fetch, { sourceKeys = null } = {}) {
-  if (!cfg.aiFiltering || !cfg.env.AI_MODEL)
+  if (cfg.env.USER_IMPORTS_ONLY === "true" || !cfg.aiFiltering || !cfg.env.AI_MODEL)
     return { checked: 0, waiting: true };
   if (sourceKeys !== null && (!Array.isArray(sourceKeys) || sourceKeys.length > 1000 || sourceKeys.some(k => typeof k !== "string"))) throw Error("Invalid screening selection.");
   if (sourceKeys?.length === 0) return { checked: 0, waiting: false };

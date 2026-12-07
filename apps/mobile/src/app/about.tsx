@@ -23,7 +23,7 @@ export default function About() {
         <Text style={ui.body}>
           Islamyfit brings Islamic learning, reminders and inspiration into one
           shared feed for Muslims and anyone who wants to learn about Islam. Our
-          goal is to bring together Islamic videos from YouTube, Snapchat,
+          goal is to bring together Islamic videos from YouTube,
           Facebook, Instagram, TikTok and other social platforms.
         </Text>
         <Card style={{ gap: 12 }}>
@@ -34,10 +34,10 @@ export default function About() {
           </Text>
         </Card>
         <Text style={ui.body}>
-          We automatically discover public videos from connected sources and use
-          AI to screen their titles and descriptions for Islamic topics before
-          they appear. Videos stream from their original platforms. Availability
-          depends on each platform’s connection and access.
+          Users choose the Islamic creators and videos shared here. We import their
+          accessible public videos and keep checking for new uploads. Automatic
+          channel discovery and Snapchat imports are disabled. Videos stream
+          from their original platforms; availability depends on the source.
         </Text>
         <Card style={{ gap: 12 }}>
           <Text style={ui.heading}>Help the community discover more.</Text>

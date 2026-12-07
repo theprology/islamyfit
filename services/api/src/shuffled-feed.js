@@ -23,11 +23,12 @@ export function shuffledFeedPage(db, cfg, options) {
   if (!/^[a-f0-9]{16}$/.test(seed)) throw Error("Invalid shuffle seed.");
   const at = boundary?.at ?? Date.now();
   const where = ["available=1", "broadcast_status!='upcoming'", "imported_at<=?",
-    "(demo=1 OR imported_at>unixepoch('now')*1000-2592000000)",
+    "(demo=1 OR imported_at>unixepoch('now')*1000-2592000000 OR EXISTS(SELECT 1 FROM worker_state history WHERE history.key='user-import:'||videos.creator_id))",
     "source_key NOT IN (SELECT source_key FROM removals) AND 'watch:'||feed_rank('watched',source_key) NOT IN (SELECT source_key FROM removals)",
     "source_key NOT IN (SELECT source_key FROM playback_checks WHERE playable=0)",
     "(platform!='snapchat' OR source_key IN (SELECT source_key FROM playback_checks WHERE playable=1))"];
   const params = [at];
+  if (cfg.env?.USER_IMPORTS_ONLY === "true") where.push("EXISTS(SELECT 1 FROM worker_state submitted WHERE submitted.key='user-import:'||videos.creator_id)");
   if (!cfg.demo) where.push("demo=0");
   if (cfg.hideSnapchatFeed) where.push("platform!='snapchat'");
   if (cfg.aiFiltering) where.push("(demo=1 OR source_key IN (SELECT source_key FROM content_checks WHERE decision='allow'))");

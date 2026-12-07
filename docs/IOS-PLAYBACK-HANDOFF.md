@@ -182,3 +182,52 @@ immediate-playback pass. Do not attribute earlier build 76 timings to 83.
 App Store version 1.0.1 remains DEVELOPER_REJECTED with MANUAL release,
 verified read-only during this task. Do not upload, resubmit or release this
 build while the user's publication hold remains in force.
+
+
+## User-directed catalog reset: user-submitted sources only
+
+The user explicitly requested removing automatically added channels and all
+Snapchat imports, then clarified to preserve the 20 user-submitted channels.
+Automatic discovery workers were stopped before preparing the cleanup. An
+online database backup and a fresh stopped-service cutover backup were kept
+on the server. All other 1,188 channels were removed, with 20,916 video rows
+and 157,361 queued automatic imports. The 20 user channels, all 16,300 of
+their video rows (verified by stable row/source digests), 46 bans and 264
+server watched keys were preserved. No new bans were created for ordinary
+automatic-catalog removal: a user can explicitly submit a former automatic
+channel again, while genuinely reported videos remain banned.
+
+Production policy now pins USER_IMPORTS_ONLY=true, DISCOVERY_ENABLED=false,
+DISABLE_SNAPCHAT_IMPORTS=true and ENABLE_SNAPCHAT_PUBLIC=false. Discovery
+functions and sync selection enforce user-only mode even if old discovery
+flags are re-enabled. Snapchat submissions are rejected before import and
+Snapchat is omitted from supported import sources. The removed catalog was
+not restored during activation.
+
+New and existing user-submitted channels retain checkpointed full public
+history importing and new-upload polling. Their complete imported archive
+is preserved past the previous 30-day expiry in maintenance, feed and embed
+visibility. Provider-deleted/private/non-embeddable videos and report bans
+still apply. Completed-channel refreshes no longer consume the request
+reserve intended for new submissions and unfinished histories. Live audit
+showed all 20 preserved channels' accessible history complete. Imports may
+pause/resume under provider access and request allowances; this is not a
+promise of instant unlimited import.
+
+All 162 tests, mobile TypeScript/lint, and web export passed. Cleanup was
+first tested on a database copy, including idempotency, feed eligibility and
+preservation checks. Live checks confirmed zero automatic channels, zero
+Snapchat channels, a working user-channel feed and HTTP 400 rejection of
+Snapchat additions. Public web copy/privacy text was updated. API and
+screening image: abb8f3d9111d96bbd7a89ba2d8d7eb5139d952a5fce71c9230a5ef2fe6c33c22.
+Worker image with the completed-refresh quota-reserve refinement:
+40498757390bbaeec4905da00d1652706704e5daf4cf0777738e55e34bd6b90c.
+API additions always use firstPageOnly=true; their request allowance behavior
+is unchanged by the worker-only refinement. Current image tag points to
+the latter for future coordinated restarts.
+
+No player, audio ownership, native feed gesture or renderer code changed
+from build 83. Physical iPhone build 83 was not replaced during this server
+policy change. The last three-swipe immediate-playback gate remains failed
+on its third swipe as documented above; do not claim this catalog cleanup
+fixes that delay. App Store publication remains on hold.

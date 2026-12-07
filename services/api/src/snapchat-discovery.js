@@ -39,7 +39,7 @@ export async function discoverSnapchatPublic(
   fetchPage = fetchPublicPage,
   { now = Date.now() } = {},
 ) {
-  if (cfg.env.ENABLE_SNAPCHAT_PUBLIC !== "true" || !cfg.aiFiltering)
+  if (cfg.env.USER_IMPORTS_ONLY === "true" || cfg.env.DISABLE_SNAPCHAT_IMPORTS === "true" || cfg.env.ENABLE_SNAPCHAT_PUBLIC !== "true" || !cfg.aiFiltering)
     return { skipped: true };
   const state = db
     .prepare("SELECT value FROM worker_state WHERE key='snapchat-public-next'")

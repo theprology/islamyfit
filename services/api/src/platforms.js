@@ -262,6 +262,8 @@ export function parseProfile(value, allowedPeerTubeHosts = []) {
 }
 
 export function availability(platform, cfg, credential = null) {
+  if (platform === "snapchat" && cfg.env.DISABLE_SNAPCHAT_IMPORTS === "true")
+    return { state: "not_supported", message: "Snapchat imports have been removed from Islamyfit." };
   const p = PLATFORMS.find((p) => p.id === platform);
   if (!p || p.mode === "planned")
     return {

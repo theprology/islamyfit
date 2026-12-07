@@ -6,21 +6,27 @@ import { getCredential } from "./tokens.js";
 
 export async function syncCreator(db, cfg, id, fetchSource = fetchCreator, { firstPageOnly = false, probeSnapchat = probeSnapchatPlayback } = {}) {
   const now = Date.now();
+  const c = db.prepare("SELECT * FROM creators WHERE id=?").get(id);
+  const shared = Boolean(db.prepare("SELECT 1 FROM worker_state WHERE key=?").get("user-import:" + id));
+  if (!c || (cfg.env.USER_IMPORTS_ONLY === "true" && !shared) ||
+      (cfg.env.DISABLE_SNAPCHAT_IMPORTS === "true" && c.platform === "snapchat"))
+    return { skipped: true };
   const lock = db
     .prepare("UPDATE creators SET lease_until=? WHERE id=? AND lease_until<?")
     .run(now + 300000, id, now);
   if (!lock.changes) return { skipped: true };
-  const c = db.prepare("SELECT * FROM creators WHERE id=?").get(id);
-  const shared = Boolean(db.prepare("SELECT 1 FROM worker_state WHERE key=?").get("user-import:" + id));
   let count = 0;
   try {
     const credential = await getCredential(db, cfg, c.id);
-    const fetchJson =
-      c.platform === "youtube" ? youtubeBudget(db, cfg, { interactive: firstPageOnly || shared }) : undefined;
     // Check newest uploads, then drain history without waiting between pages.
     const previous = db
       .prepare("SELECT cursor FROM backfills WHERE creator_id=?")
       .get(id)?.cursor;
+    // Completed-channel polling must leave the reserved request allowance for
+    // newly submitted channels and their unfinished public history.
+    const interactive = firstPageOnly || (shared && previous !== "done");
+    const fetchJson = c.platform === "youtube"
+      ? youtubeBudget(db, cfg, { interactive }) : undefined;
     // Commit a shared YouTube history page on its own. If quota runs out,
     // the next attempt can resume here without rereading the newest page.
     const resumeHistory = shared && c.platform === "youtube" &&
@@ -108,7 +114,7 @@ export async function syncCreator(db, cfg, id, fetchSource = fetchCreator, { fir
       if (ids.length && !cfg.env.YOUTUBE_API_KEY) deferred = true;
       for (let start = 0; cfg.env.YOUTUBE_API_KEY && start < ids.length; start += 50) {
         const batch = ids.slice(start, start + 50);
-        const result = await youtubeRequest(youtubeBudget(db, cfg, { interactive: firstPageOnly || shared }), cfg.env.YOUTUBE_API_KEY, "videos", {
+        const result = await youtubeRequest(youtubeBudget(db, cfg, { interactive }), cfg.env.YOUTUBE_API_KEY, "videos", {
           part: "snippet,status,contentDetails",
           id: batch.join(","),
         });
@@ -227,10 +233,12 @@ export async function tick(db, cfg, fetchSource) {
        LEFT JOIN backfills b ON b.creator_id=c.id
        LEFT JOIN worker_state w ON w.key='user-import:' || c.id
        WHERE c.next_sync<=? AND c.lease_until<?
+         AND (?=0 OR w.key IS NOT NULL)
+         AND (?=0 OR c.platform!='snapchat')
        ORDER BY CASE WHEN w.key IS NOT NULL AND (b.cursor IS NULL OR b.cursor!='done') THEN 0 ELSE 1 END,
          c.next_sync, c.last_sync LIMIT 20`,
     )
-    .all(Date.now(), Date.now());
+    .all(Date.now(), Date.now(), Number(cfg.env.USER_IMPORTS_ONLY === "true"), Number(cfg.env.DISABLE_SNAPCHAT_IMPORTS === "true"));
   const results = [];
   const started = Date.now();
   for (const c of due) {

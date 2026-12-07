@@ -10,7 +10,7 @@ export async function discoverLive(
   cfg,
   { now = Date.now(), fetchJson = youtubeBudget(db, cfg) } = {},
 ) {
-  if (cfg.env.DISCOVERY_ENABLED !== "true" || !cfg.env.YOUTUBE_API_KEY)
+  if (cfg.env.USER_IMPORTS_ONLY === "true" || cfg.env.DISCOVERY_ENABLED !== "true" || !cfg.env.YOUTUBE_API_KEY)
     return { queued: 0 };
   const key = "youtube-live-discovery";
   if (

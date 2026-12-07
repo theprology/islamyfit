@@ -4,10 +4,10 @@ export function expireMetadata(db, now = Date.now()) {
   db.exec("BEGIN IMMEDIATE");
   try {
     db.prepare(
-      "DELETE FROM reactions WHERE video_id IN (SELECT id FROM videos WHERE demo=0 AND imported_at<?)",
+      "DELETE FROM reactions WHERE video_id IN (SELECT id FROM videos WHERE demo=0 AND imported_at<? AND NOT EXISTS(SELECT 1 FROM worker_state w WHERE w.key='user-import:'||videos.creator_id))",
     ).run(before);
     const result = db
-      .prepare("DELETE FROM videos WHERE demo=0 AND imported_at<?")
+      .prepare("DELETE FROM videos WHERE demo=0 AND imported_at<? AND NOT EXISTS(SELECT 1 FROM worker_state w WHERE w.key='user-import:'||videos.creator_id)")
       .run(before);
     db.prepare("DELETE FROM oauth_states WHERE expires_at<?").run(now);
     db.exec("COMMIT");
