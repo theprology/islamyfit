@@ -2,7 +2,7 @@ import { request, SourceError } from "./adapters.js";
 const quotaMessage =
   "Daily import limit reached. Importing will resume automatically.";
 const dailyLimit = (cfg) =>
-  Math.max(1, Math.min(5000, Number(cfg.env.YOUTUBE_REQUESTS_PER_DAY || 3000)));
+  Math.max(1, Math.min(8000, Number(cfg.env.YOUTUBE_REQUESTS_PER_DAY || 3000)));
 const importLimit = (cfg, interactive) => {
   const limit = dailyLimit(cfg);
   return interactive ? limit : limit - Math.min(30, Math.floor(limit / 100));
