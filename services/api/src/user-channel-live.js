@@ -1,3 +1,4 @@
+import { creatorIsBlocked } from "./creator-blocks.js";
 import { load } from "cheerio";
 import { fetchPublicPage } from "./public-web.js";
 import { publicYouTubeVideo, youtubeRequest } from "./adapters.js";
@@ -66,10 +67,10 @@ export async function checkUserChannelLive(db, cfg, {
 } = {}) {
   if (!cfg.env.YOUTUBE_API_KEY || cfg.env.USER_CHANNEL_LIVE_ENABLED === "false") return { channels: 0, checked: 0, live: 0 };
   tables(db);
-  db.exec(`DELETE FROM user_live_channels WHERE creator_id NOT IN (SELECT c.id FROM creators c JOIN worker_state w ON w.key='user-import:'||c.id WHERE c.platform='youtube');
-    DELETE FROM user_live_videos WHERE creator_id NOT IN (SELECT c.id FROM creators c JOIN worker_state w ON w.key='user-import:'||c.id WHERE c.platform='youtube');`);
-  db.prepare(`INSERT OR IGNORE INTO user_live_channels(creator_id) SELECT c.id FROM creators c JOIN worker_state w ON w.key='user-import:'||c.id WHERE c.platform='youtube'`).run();
-  const creators = db.prepare(`SELECT c.*,s.next_check FROM user_live_channels s JOIN creators c ON c.id=s.creator_id WHERE s.next_check<=? ORDER BY s.next_check,c.id LIMIT 12`).all(now);
+  db.exec(`DELETE FROM user_live_channels WHERE creator_id NOT IN (SELECT c.id FROM creators c JOIN worker_state w ON w.key='user-import:'||c.id WHERE c.platform='youtube' AND NOT EXISTS(SELECT 1 FROM worker_state blocked WHERE blocked.key='blocked-creator:'||c.id));
+    DELETE FROM user_live_videos WHERE creator_id NOT IN (SELECT c.id FROM creators c JOIN worker_state w ON w.key='user-import:'||c.id WHERE c.platform='youtube' AND NOT EXISTS(SELECT 1 FROM worker_state blocked WHERE blocked.key='blocked-creator:'||c.id));`);
+  db.prepare(`INSERT OR IGNORE INTO user_live_channels(creator_id) SELECT c.id FROM creators c JOIN worker_state w ON w.key='user-import:'||c.id WHERE c.platform='youtube' AND NOT EXISTS(SELECT 1 FROM worker_state blocked WHERE blocked.key='blocked-creator:'||c.id)`).run();
+  const creators = db.prepare(`SELECT c.*,s.next_check FROM user_live_channels s JOIN creators c ON c.id=s.creator_id WHERE NOT EXISTS(SELECT 1 FROM worker_state blocked WHERE blocked.key='blocked-creator:'||c.id) AND s.next_check<=? ORDER BY s.next_check,c.id LIMIT 12`).all(now);
   let cursor = 0;
   await Promise.all(Array.from({ length: 3 }, async () => {
     while (cursor < creators.length) {
@@ -92,7 +93,7 @@ export async function checkUserChannelLive(db, cfg, {
     SELECT v.creator_id,v.remote_id FROM videos v JOIN worker_state w ON w.key='user-import:'||v.creator_id WHERE v.platform='youtube' AND v.broadcast_status='live'`);
   const gate = Number(db.prepare("SELECT value FROM worker_state WHERE key='user-live-metadata-next'").get()?.value || 0);
   if (gate > now) return { channels: creators.length, checked: 0, live: 0 };
-  const rows = db.prepare(`SELECT l.*,COALESCE(c.remote_id,CASE WHEN c.handle LIKE 'channel/%' THEN substr(c.handle,9) END) owner FROM user_live_videos l JOIN creators c ON c.id=l.creator_id JOIN worker_state w ON w.key='user-import:'||c.id WHERE c.platform='youtube' AND l.checked_at<=? ORDER BY l.checked_at,l.remote_id LIMIT 50`).all(now - 120000);
+  const rows = db.prepare(`SELECT l.*,COALESCE(c.remote_id,CASE WHEN c.handle LIKE 'channel/%' THEN substr(c.handle,9) END) owner FROM user_live_videos l JOIN creators c ON c.id=l.creator_id JOIN worker_state w ON w.key='user-import:'||c.id WHERE c.platform='youtube' AND NOT EXISTS(SELECT 1 FROM worker_state blocked WHERE blocked.key='blocked-creator:'||c.id) AND l.checked_at<=? ORDER BY l.checked_at,l.remote_id LIMIT 50`).all(now - 120000);
   if (!rows.length) return { channels: creators.length, checked: 0, live: 0 };
   db.prepare("INSERT OR REPLACE INTO worker_state(key,value) VALUES('user-live-metadata-next',?)").run(String(now + 120000));
   const result = await youtubeRequest(fetchJson || youtubeLiveBudget(db,cfg), cfg.env.YOUTUBE_API_KEY, "videos", {
@@ -106,8 +107,8 @@ export async function checkUserChannelLive(db, cfg, {
     db.prepare("INSERT OR REPLACE INTO worker_state(key,value) VALUES('user-live-metadata-next',?)").run(String(now + 120000));
     for (const row of rows) {
       const item = items.get(row.remote_id);
-      const stillAdded = db.prepare("SELECT COALESCE(c.remote_id,CASE WHEN c.handle LIKE 'channel/%' THEN substr(c.handle,9) END) remote_id FROM creators c JOIN worker_state w ON w.key='user-import:'||c.id WHERE c.id=? AND c.platform='youtube'").get(row.creator_id);
-      if (!stillAdded || stillAdded.remote_id !== row.owner) continue;
+      const stillAdded = db.prepare("SELECT COALESCE(c.remote_id,CASE WHEN c.handle LIKE 'channel/%' THEN substr(c.handle,9) END) remote_id FROM creators c JOIN worker_state w ON w.key='user-import:'||c.id WHERE c.id=? AND c.platform='youtube' AND NOT EXISTS(SELECT 1 FROM worker_state blocked WHERE blocked.key='blocked-creator:'||c.id)").get(row.creator_id);
+      if (!stillAdded || creatorIsBlocked(db,row.creator_id) || stillAdded.remote_id !== row.owner) continue;
       const key = `youtube:${row.remote_id}`;
       const owned = item?.snippet?.channelId === row.owner;
       const playable = owned && publicYouTubeVideo(item);

@@ -1,3 +1,4 @@
+import { blockCreator } from "./creator-blocks.js";
 import { rememberSeen, removalPage } from "./viewer-history.js";
 import { snapchatWebMedia, snapchatWebPlayer } from "./snapchat-web-player.js";
 import { bannedSharedVideo, sharedLinkHash } from "./shared-video.js";
@@ -434,23 +435,25 @@ export function createApp(db, cfg) {
     },
   );
   app.put("/api/videos/:id/reactions", writeLimit, session, (req, res) => {
-    const { kind } = input(
-      z.object({ kind: z.enum(["like", "love", "inspired"]).nullable() }),
+    const { kind, selected } = input(
+      z.object({ kind: z.enum(["like", "love", "inspired"]).nullable(), selected: z.boolean().optional() }),
       req,
     );
     if (!visibleVideo(db, req.params.id, cfg.aiFiltering, cfg.hideSnapchatFeed))
       return res
         .status(404)
         .json({ error: "This video is no longer available." });
-    if (kind)
-      db.prepare(
-        "INSERT INTO reactions(video_id,session_id,kind) VALUES(?,?,?) ON CONFLICT(video_id,session_id) DO UPDATE SET kind=excluded.kind",
-      ).run(req.params.id, req.sessionId, kind);
-    else
-      db.prepare("DELETE FROM reactions WHERE video_id=? AND session_id=?").run(
-        req.params.id,
-        req.sessionId,
-      );
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      // Older clients keep their single-reaction replacement behavior.
+      if (selected === undefined || kind === null)
+        db.prepare("DELETE FROM reactions WHERE video_id=? AND session_id=?").run(req.params.id, req.sessionId);
+      if (kind && selected !== false)
+        db.prepare("INSERT OR IGNORE INTO reactions(video_id,session_id,kind) VALUES(?,?,?)").run(req.params.id, req.sessionId, kind);
+      else if (kind)
+        db.prepare("DELETE FROM reactions WHERE video_id=? AND session_id=? AND kind=?").run(req.params.id, req.sessionId, kind);
+      db.exec("COMMIT");
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
     res.json(
       publicVideo(
         db,
@@ -505,8 +508,17 @@ export function createApp(db, cfg) {
     }
     res.json({ reset: true });
   });
-  app.get("/embed/:id", async (req, res) => {
-    const video = visibleVideo(db, req.params.id, cfg.aiFiltering, cfg.hideSnapchatFeed);
+  app.get('/api/playback/youtube/:id', (req,res)=>{
+    const video=visibleVideo(db,req.params.id,cfg.aiFiltering,cfg.hideSnapchatFeed);
+    res.set('Cache-Control','no-store');
+    if(!video||video.demo||video.platform!=='youtube')return res.sendStatus(404);
+    const sid=optionalSession(req);
+    if(req.query.startup==='1' && sid && db.prepare('SELECT 1 FROM viewer_seen WHERE session_id=? AND watch_key=?').get(sid,hash('watched:'+video.source_key))) return res.sendStatus(409);
+    res.json({remoteId:video.remote_id,video:publicVideo(db,video,sid)});
+  });
+  app.get(["/embed/:id", "/embed/youtube-shell"], async (req, res) => {
+    const warmYoutube=req.path==='/embed/youtube-shell';
+    const video = warmYoutube ? {id:null,platform:'youtube',remote_id:null,title:'Islamyfit',demo:false} : visibleVideo(db, req.params.id, cfg.aiFiltering, cfg.hideSnapchatFeed);
     res.set("Cache-Control", "no-store");
     if (!video || (!cfg.demo && video.demo))
       return res
@@ -567,7 +579,7 @@ export function createApp(db, cfg) {
               autoplay: req.query.autoplay !== "0",
             }),
           })
-        : embedHtml(video, { ...cfg, autoplay: req.query.autoplay !== "0" }),
+        : embedHtml(video, { ...cfg, autoplay: !warmYoutube && req.query.autoplay !== "0", initialYoutube: !warmYoutube && req.query.initial === "1", continuePreparedBuffer: req.query.prepareBuffer === "1", warmYoutube }),
     );
   });
   app.get("/api/admin/status", admin, (_req, res) =>
@@ -608,6 +620,12 @@ export function createApp(db, cfg) {
         .all(),
     }),
   );
+  app.post("/api/admin/creators/:id/block", writeLimit, admin, (req,res) => {
+    const {reason} = input(z.object({confirmed:z.literal(true),reason:z.string().trim().min(3).max(500)}),req);
+    if (!db.prepare("SELECT 1 FROM creators WHERE id=?").get(req.params.id))
+      return res.status(404).json({error:"Creator not found."});
+    res.json(blockCreator(db,req.params.id,reason));
+  });
   app.post("/api/admin/sync/:id", writeLimit, admin, async (req, res) => {
     if (!db.prepare("SELECT id FROM creators WHERE id=?").get(req.params.id))
       return res.status(404).json({ error: "Creator not found." });
@@ -725,8 +743,16 @@ export function createApp(db, cfg) {
       return res.status(400).json({ error: "Invalid JSON." });
     if (err.state)
       return res.status(409).json({ error: err.message, state: err.state });
-    console.error("Request failed:", err.name);
-    res.status(500).json({ error: "Something went wrong. Please retry." });
+    const busy = err.errcode === 5 || err.errcode === 6 || /database is (?:locked|busy)/i.test(err.message || "");
+    // Log the operation and machine code, never submitted links, tokens or bodies.
+    console.error("Request failed:", _req.method, _req.path, err.name, err.code || "", err.errcode || "");
+    if (busy) return res.status(503).set("Retry-After", "1").json({
+      code: "SERVER_BUSY", error: "The video library is busy updating. Please try again in a moment.",
+    });
+    const operation = _req.path === "/api/creators" ? "save this creator" :
+      _req.path.endsWith("/reactions") ? "save your reaction" :
+      _req.path === "/api/sessions" ? "start your guest session" : "complete this request";
+    res.status(500).json({ code: "SERVER_ERROR", error: `The server could not ${operation}. Please try again.` });
   });
   return app;
 }

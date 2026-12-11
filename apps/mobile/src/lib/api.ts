@@ -20,11 +20,13 @@ export type Video = {
   publishedAt: number;
   reactions: Partial<Record<Reaction, number>>;
   myReaction: Reaction | null;
+  myReactions?: Reaction[];
   embedPath: string;
   audioLanguage?: string | null;
   sourceCountry?: string | null;
   isLive?: boolean;
   preparePlayback?: boolean;
+  startupRemoteId?: string;
 };
 export type Creator = {
   id: string;
@@ -80,7 +82,7 @@ async function storeToken(value: string) {
     /* Browsing still works if device storage is unavailable. */
   }
 }
-async function raw(path: string, options: RequestInit = {}) {
+async function raw(path: string, options: RequestInit = {}, attempt = 0): Promise<Awaited<ReturnType<Response["json"]>>> {
   let response: Response;
   try {
     response = await fetch(`${API}${path}`, {
@@ -101,6 +103,10 @@ async function raw(path: string, options: RequestInit = {}) {
     .json()
     .catch(() => ({ error: "The server returned an unreadable response." }));
   if (!response.ok) {
+    if (response.status === 503 && data.code === "SERVER_BUSY" && attempt < 2) {
+      await new Promise(resolve => setTimeout(resolve, (attempt + 1) * 400));
+      return raw(path, options, attempt + 1);
+    }
     const error = new Error(data.error || "Please try again.") as Error & {
       status: number;
     };
@@ -163,7 +169,8 @@ export async function api<T>(
     throw error;
   }
 }
-export const message = (error: unknown) =>
-  error instanceof Error
-    ? error.message
-    : "Something went wrong. Please retry.";
+export const message = (error: unknown) => {
+  if (error && typeof error === "object" && "message" in error &&
+      typeof error.message === "string" && error.message.trim()) return error.message;
+  return "The request could not finish. Please try again.";
+};

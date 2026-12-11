@@ -1,3 +1,4 @@
+import { creatorIsBlocked, blockedCreatorMessage, unblockedCreatorSql } from "./creator-blocks.js";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
@@ -16,7 +17,7 @@ export function openStore(filename) {
   db.function("feed_rank", { deterministic: true }, (seed, id) =>
     hash(String(seed) + ":" + String(id)),
   );
-  db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+  db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS import_queue (source_key TEXT PRIMARY KEY,payload TEXT NOT NULL,fingerprint TEXT NOT NULL,created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS content_checks (source_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, decision TEXT NOT NULL, model TEXT NOT NULL, checked_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, created_at INTEGER NOT NULL);
@@ -25,7 +26,7 @@ export function openStore(filename) {
     CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, source_key TEXT UNIQUE NOT NULL, creator_id TEXT REFERENCES creators(id), platform TEXT NOT NULL, remote_id TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', url TEXT NOT NULL, thumbnail TEXT, published_at INTEGER NOT NULL, imported_at INTEGER NOT NULL, demo INTEGER NOT NULL DEFAULT 0, available INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS removals (source_key TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), created_at INTEGER NOT NULL, reason TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS removal_aliases (alias_hash TEXT PRIMARY KEY,source_key TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS reactions (video_id TEXT NOT NULL REFERENCES videos(id), session_id TEXT NOT NULL REFERENCES sessions(id), kind TEXT NOT NULL, PRIMARY KEY(video_id,session_id));
+    CREATE TABLE IF NOT EXISTS reactions (video_id TEXT NOT NULL REFERENCES videos(id), session_id TEXT NOT NULL REFERENCES sessions(id), kind TEXT NOT NULL, PRIMARY KEY(video_id,session_id,kind));
     CREATE TABLE IF NOT EXISTS backfills (creator_id TEXT PRIMARY KEY REFERENCES creators(id), cursor TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS credentials (creator_id TEXT PRIMARY KEY REFERENCES creators(id), encrypted TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS oauth_states (state_hash TEXT PRIMARY KEY, creator_id TEXT NOT NULL REFERENCES creators(id), expires_at INTEGER NOT NULL);
@@ -40,10 +41,19 @@ export function openStore(filename) {
     CREATE INDEX IF NOT EXISTS website_pages_due ON website_pages(creator_id,checked_at,retry_at,priority);
     CREATE TABLE IF NOT EXISTS discovery_jobs (query TEXT PRIMARY KEY, next_run INTEGER NOT NULL DEFAULT 0, lease_until INTEGER NOT NULL DEFAULT 0, last_run INTEGER, state TEXT NOT NULL DEFAULT 'waiting', message TEXT NOT NULL DEFAULT '');
     CREATE INDEX IF NOT EXISTS videos_feed ON videos(published_at DESC,id);
+    CREATE INDEX IF NOT EXISTS videos_creator_source ON videos(creator_id,source_key,id);
     CREATE INDEX IF NOT EXISTS creators_due ON creators(next_sync,lease_until);
     PRAGMA user_version=1;`);
   db.exec("BEGIN IMMEDIATE");
   try {
+    const reactionColumns = db.prepare("PRAGMA table_info(reactions)").all();
+    if (!reactionColumns.find(column => column.name === "kind")?.pk) {
+      // Preserve every existing reaction while allowing independent selections.
+      db.exec(`CREATE TABLE reactions_multi (video_id TEXT NOT NULL REFERENCES videos(id), session_id TEXT NOT NULL REFERENCES sessions(id), kind TEXT NOT NULL, PRIMARY KEY(video_id,session_id,kind));
+        INSERT INTO reactions_multi SELECT video_id,session_id,kind FROM reactions;
+        DROP TABLE reactions;
+        ALTER TABLE reactions_multi RENAME TO reactions;`);
+    }
     const columns = new Set(
       db
         .prepare("PRAGMA table_info(videos)")
@@ -87,6 +97,8 @@ export function addCreator(db, profile, availability) {
   let existing = (youtubeId && db.prepare("SELECT * FROM creators WHERE platform='youtube' AND remote_id=? ORDER BY created_at,id LIMIT 1").get(youtubeId)) || db
     .prepare("SELECT * FROM creators WHERE source_key=?")
     .get(profile.key);
+  if (creatorIsBlocked(db, existing || profile))
+    throw Object.assign(new Error(blockedCreatorMessage), {state:"blocked"});
   if (existing) {
     if (youtubeId && existing.remote_id && existing.remote_id !== youtubeId)
       throw Error("This profile points to a different channel. Please share the correct channel link.");
@@ -170,6 +182,7 @@ export function sourceIsRemoved(db, key) {
   return Boolean(db.prepare("SELECT 1 FROM removals WHERE source_key IN (?,?)").get(key, "watch:" + hash("watched:" + key)));
 }
 export function saveVideo(db, video) {
+  if (creatorIsBlocked(db, video.creatorId)) return false;
   const key = sourceIdentity(video);
   // Source identity is immutable: a repeat import can never undo a community removal.
   if (sourceIsRemoved(db, key))
@@ -219,8 +232,8 @@ export function publicVideo(db, row, sessionId) {
   const mine = sessionId
     ? db
         .prepare("SELECT kind FROM reactions WHERE video_id=? AND session_id=?")
-        .get(row.id, sessionId)?.kind
-    : null;
+        .all(row.id, sessionId).map(reaction => reaction.kind)
+    : [];
   const creator = row.creator_id
     ? db
         .prepare("SELECT name,handle FROM creators WHERE id=?")
@@ -253,14 +266,15 @@ export function publicVideo(db, row, sessionId) {
     creator: creator?.name || "Islamyfit Studio",
     handle: creator?.handle || "@islamyfit",
     reactions: counts,
-    myReaction: mine || null,
+    myReaction: mine[0] || null,
+    myReactions: mine,
     embedPath: `/embed/${row.id}`,
   };
 }
 export function visibleVideo(db, id, filtering = false, hideSnapchat = false) {
   return db
     .prepare(
-      `SELECT * FROM videos WHERE ${filtering ? "(demo=1 OR source_key IN (SELECT source_key FROM content_checks WHERE decision='allow')) AND" : ""} ${hideSnapchat ? "platform!='snapchat' AND" : ""} id=? AND broadcast_status!='upcoming' AND available=1 AND (platform!='snapchat' OR source_key IN (SELECT source_key FROM playback_checks WHERE playable=1)) AND (demo=1 OR imported_at>unixepoch('now')*1000-2592000000 OR EXISTS(SELECT 1 FROM worker_state history WHERE history.key='user-import:'||videos.creator_id)) AND source_key NOT IN (SELECT source_key FROM removals) AND 'watch:'||feed_rank('watched',source_key) NOT IN (SELECT source_key FROM removals) AND source_key NOT IN (SELECT source_key FROM playback_checks WHERE playable=0)`,
+      `SELECT * FROM videos WHERE ${unblockedCreatorSql} AND ${filtering ? "(demo=1 OR EXISTS(SELECT 1 FROM content_checks checks WHERE checks.source_key=videos.source_key AND checks.decision='allow')) AND" : ""} ${hideSnapchat ? "platform!='snapchat' AND" : ""} id=? AND broadcast_status!='upcoming' AND available=1 AND (platform!='snapchat' OR source_key IN (SELECT source_key FROM playback_checks WHERE playable=1)) AND (demo=1 OR imported_at>unixepoch('now')*1000-2592000000 OR EXISTS(SELECT 1 FROM worker_state history WHERE history.key='user-import:'||videos.creator_id)) AND source_key NOT IN (SELECT source_key FROM removals) AND 'watch:'||feed_rank('watched',source_key) NOT IN (SELECT source_key FROM removals) AND source_key NOT IN (SELECT source_key FROM playback_checks WHERE playable=0)`,
     )
     .get(id);
 }
@@ -312,7 +326,7 @@ export function publishQueuedCommunityVideos(db, cfg) {
       `SELECT q.payload FROM import_queue q
        JOIN worker_state w ON w.key='user-import:' || json_extract(q.payload,'$.creatorId')
        LEFT JOIN playback_checks p ON p.source_key=q.source_key
-       WHERE q.source_key NOT IN (SELECT source_key FROM removals) AND 'watch:'||feed_rank('watched',q.source_key) NOT IN (SELECT source_key FROM removals)
+       WHERE NOT EXISTS(SELECT 1 FROM worker_state blocked WHERE blocked.key='blocked-creator:'||json_extract(q.payload,'$.creatorId')) AND q.source_key NOT IN (SELECT source_key FROM removals) AND 'watch:'||feed_rank('watched',q.source_key) NOT IN (SELECT source_key FROM removals)
          AND COALESCE(p.playable, 1)=1
          AND ((json_extract(q.payload,'$.platform')!='snapchat'
            AND json_extract(q.payload,'$.playback.kind') IS NOT 'youtube') OR p.playable=1)
@@ -328,6 +342,7 @@ export function publishQueuedCommunityVideos(db, cfg) {
 }
 
 export function queueVideo(db, video, cfg) {
+  if (creatorIsBlocked(db, video.creatorId)) return false;
   const key = sourceIdentity(video);
   if (sourceIsRemoved(db, key))
     return false;
@@ -356,7 +371,11 @@ export function queueVideo(db, video, cfg) {
 }
 export function quarantineUnchecked(db, cfg) {
   if (!cfg.aiFiltering) return;
-  const rows = db.prepare("SELECT * FROM videos WHERE demo=0").all();
+  // Community submissions already bypass this path in queueVideo. Do not
+  // acquire a global write lock just to recheck the entire approved library.
+  const rows = db.prepare(`SELECT * FROM videos WHERE demo=0 AND ${unblockedCreatorSql}
+    AND NOT EXISTS(SELECT 1 FROM content_checks checks WHERE checks.source_key=videos.source_key AND checks.model='community-submission')`).all();
+  if (!rows.length) return;
   db.exec("BEGIN IMMEDIATE");
   try {
     for (const v of rows)

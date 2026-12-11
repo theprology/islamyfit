@@ -291,7 +291,7 @@ test("the prepared YouTube page requests its player script from the document hea
 });
 
 test("media preparation retains the video and cannot emit viewed playback or advance the feed", () => {
-  for (const resumeState of [2, 1]) {
+  for (const continuePreparedBuffer of [false,true]) for (const [resumeState, held] of [[2, false], [1, false], [1, true]]) {
   const elements = new Map(), messages = [], calls = [], timers = new Map(), intervals = new Map();
   let options, state = 5, position = 0, muted = false;
   const player = {
@@ -315,7 +315,7 @@ test("media preparation retains the video and cannot emit viewed playback or adv
       return elements.get(id);
     }, addEventListener(){},createElement:()=>({}),head:{appendChild(){}},
   };
-  const html = youtubePlayer('abcdefghijk','https://example.com',false);
+  const html = youtubePlayer('abcdefghijk','https://example.com',false,null,false,false,continuePreparedBuffer);
   vm.runInNewContext([...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1],{
     window,document,YT:{Player:function(_,value){options=value;return player;}},
     setTimeout(callback,delay){timers.set(delay,callback);return delay;},
@@ -329,24 +329,37 @@ test("media preparation retains the video and cannot emit viewed playback or adv
   if(resumeState===1){
     window.noorPreparedHeld(true);
     assert.equal(timers.has(8000),false,'a confirmed decoded hold must cancel the preparation watchdog instead of being paused eight seconds later');
-    assert.equal(calls.length,2,'holding a decoded frame must not issue a pause or report a viewed start');
+    assert.deepEqual(calls,continuePreparedBuffer?['mute','play','pause',['seek',0,true]]:['mute','play','pause'],'only the opt-in prepared surface enables continuing downloads at position zero; no viewed start');
     assert.equal(messages.at(-1).decoderHeld,true);
-    window.noorPreparedHeld(false);assert.equal(window.noorHoldYoutubeFrame,false,'unsupported holds fall back to paused preparation');
-    messages.length=0;
+    if (!held) {
+      window.noorPreparedHeld(false);
+      assert.equal(window.noorHoldYoutubeFrame,false,'unsupported holds fall back to paused preparation');
+      messages.length=0;
+    }
   }
-  state=1;position=0.04;options.events.onStateChange({data:1});
-  assert.deepEqual(calls.slice(-2),['pause',['seek',0,true]]);
+  if (!held) {
+    state=1;position=0.04;options.events.onStateChange({data:1});
+    assert.deepEqual(calls.slice(-2),['pause',['seek',0,true]]);
+  }
   assert.equal(timers.has(8000),false);
   assert.equal(messages[0].buffered,0.15);
   assert.equal(messages[0].complete,true);
   state=0;options.events.onStateChange({data:0});
   assert.equal(messages.some(m=>m.type==='noor:ended'||m.type==='noor:playback-state'),false);
-  // Activation also handles a provider that reports a paused or playing state.
+  // The iframe may still report PLAYING when its pause is queued or its
+  // latest media status has not yet crossed the frame boundary.
   state=resumeState;
   window.noorPlaybackOwned=true;
   window.noorPlay();
-  assert.deepEqual(calls.slice(-2),['unmute','play']);
-  state=2;timers.get(900)();
+  assert.deepEqual(calls.slice(-2),['unmute','play'],'resume media that preparation paused, even with a stale PLAYING report');
+  if (resumeState === 1) {
+    const count = calls.length;
+    window.noorPlay();
+    assert.equal(calls.length,count,'a duplicate ownership grant does not send another play command');
+  }
+  assert.equal(messages.some(m=>m.type==='noor:playback-state'),false,'a cached preparation state is not foreground playback');
+  assert.equal(timers.has(900),true,'wait for actual foreground playback before cancelling the startup retry');
+  state=2;timers.get(900)?.();
   assert.equal(muted,false,'a delayed startup state cannot silently mute the audio owner');
   options.events.onAutoplayBlocked();
   assert.equal(muted,false,'owned native playback does not fall back to silent success');
@@ -361,4 +374,69 @@ test("media preparation retains the video and cannot emit viewed playback or adv
   window.noorSuspend();
   assert.deepEqual(calls.slice(-2),['mute','pause'],'legacy suspension still stops through the provider');
   }
+});
+
+test('initial foreground YouTube iframe loads in parallel with its control API; prepared clips keep their existing path',()=>{
+ const initial=youtubePlayer('abcdefghijk','https://example.com',true,'video-id',true);
+ assert.match(initial,/<iframe id="youtube-player"/);
+ assert.match(initial,/enablejsapi=1&amp;autoplay=1/);
+ assert.ok(initial.indexOf('<iframe')<initial.indexOf('https://www.youtube.com/iframe_api'));
+ assert.match(youtubePlayer('abcdefghijk','https://example.com',false,'video-id',true),/autoplay=0/);
+ assert.doesNotMatch(youtubePlayer('abcdefghijk','https://example.com',true,'video-id'),/<iframe id="youtube-player"/);
+ new vm.Script([...initial.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1]);
+});
+
+test('the startup shell keeps the loaded API and creates one player only after a validated video arrives', async()=>{
+ for(const apiFirst of [true,false])for(const owned of [true,false]){
+  const elements=new Map(),constructed=[],requests=[],messages=[];
+  let reply;
+  const window={noorPlaybackOwned:owned,ReactNativeWebView:{postMessage:s=>messages.push(JSON.parse(s))},addEventListener(){}};
+  const document={getElementById(id){if(!elements.has(id))elements.set(id,{tagName:'DIV',replaceWith(frame){elements.set(id,frame)},classList:{toggle(){}},setAttribute(){},removeAttribute(){},toggleAttribute(){}});return elements.get(id)},addEventListener(){},createElement:tag=>({tagName:tag.toUpperCase()}),head:{appendChild(){}}};
+  const html=youtubePlayer(null,'https://example.com',false,null,false,true);
+  const script=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1];
+  vm.runInNewContext(script,{window,document,URL,YT:{Player:function(id,options){constructed.push(options);return {}}},fetch:url=>{requests.push(url);return new Promise(resolve=>{reply=resolve})},setTimeout(){},clearTimeout(){},setInterval(){},clearInterval(){}});
+  assert.equal(messages[0].type,'noor:shell-ready');
+  if(apiFirst)window.onYouTubeIframeAPIReady();
+  assert.equal(constructed.length,0,'warming must not play an unrelated clip');
+  const loading=window.noorLoadYoutube('approved-video');
+  await window.noorLoadYoutube('duplicate-id');
+  assert.deepEqual(requests,['/api/playback/youtube/approved-video']);
+  reply({ok:true,json:async()=>({remoteId:'abcdefghijk'})});await loading;
+  if(!owned){
+   assert.equal(document.getElementById('youtube-player').tagName,'DIV','wait for ownership rather than permanently creating autoplay=0');
+   if(!apiFirst)window.onYouTubeIframeAPIReady();
+   assert.equal(constructed.length,0,'the API must not create an inactive initial player');
+   window.noorPlaybackOwned=true;window.noorPlay();
+  }
+  assert.equal(elements.get('youtube-player').tagName,'IFRAME','actual media must load as soon as validated and owned');
+  assert.equal(constructed.length,(apiFirst||!owned)?1:0);
+  if(!apiFirst)window.onYouTubeIframeAPIReady();
+  assert.equal(constructed.length,1);
+  assert.equal(elements.get('youtube-player').tagName,'IFRAME');
+  const src=new URL(elements.get('youtube-player').src);
+  assert.equal(src.pathname,'/embed/abcdefghijk');
+  assert.equal(src.searchParams.get('autoplay'),'1','only the audio owner may start direct media playback');
+  assert.deepEqual(Object.keys(constructed[0]),['events'],'attaching controls must not replace the already-loading iframe with new player configuration');
+  assert.equal(window.noorCurrentVideoId,'approved-video');
+  await window.noorLoadYoutube('another-video');assert.equal(requests.length,1);
+ }
+});
+test('late control attachment adopts already-playing foreground media so its end advances once', async()=>{
+ for(const startsActive of [true,false]){
+  const messages=[],elements=new Map();let options,state=1,plays=0;
+  const player={getPlayerState:()=>state,getDuration:()=>10,getCurrentTime:()=>1,getAvailablePlaybackRates:()=>[1],getPlaybackRate:()=>1,isMuted:()=>false,getVolume:()=>100,mute(){},unMute(){},playVideo(){plays++},pauseVideo(){},setPlaybackRate(){},getVideoLoadedFraction:()=>0.5};
+  const window={noorPlaybackOwned:startsActive,ReactNativeWebView:{postMessage:s=>messages.push(JSON.parse(s))},addEventListener(){}};
+  const document={getElementById(id){if(!elements.has(id))elements.set(id,{tagName:'DIV',replaceWith(frame){elements.set(id,frame)},classList:{toggle(){}},setAttribute(){},removeAttribute(){},toggleAttribute(){}});return elements.get(id)},addEventListener(){},createElement:tag=>({tagName:tag.toUpperCase()}),head:{appendChild(){}}};
+  const html=youtubePlayer(null,'https://example.com',false,null,false,true);
+  vm.runInNewContext([...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1],{window,document,URL,YT:{Player:function(_,value){options=value;return player}},setTimeout(){},clearTimeout(){},setInterval(){},clearInterval(){}});
+  await window.noorLoadYoutube('approved','abcdefghijk');window.onYouTubeIframeAPIReady();
+  if(!startsActive){window.noorPlaybackOwned=true;window.noorPlay();}
+  options.events.onReady();
+  const beforeResume=plays;state=2;window.noorResume();
+  assert.equal(plays,beforeResume+1,'an interrupted already-started clip resumes at its existing position');
+  window.noorPlaybackOwned=false;window.noorResume();
+  assert.equal(plays,beforeResume+1,'an unowned clip cannot resume');window.noorPlaybackOwned=true;
+  state=0;options.events.onStateChange({data:0});options.events.onStateChange({data:0});
+  assert.equal(messages.filter(m=>m.type==='noor:ended').length,1,'PLAYING before listener attachment must still latch actual foreground playback');
+ }
 });

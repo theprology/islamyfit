@@ -1,3 +1,4 @@
+import { creatorIsBlocked } from "./creator-blocks.js";
 import { youtubeBudget } from "./youtube-budget.js";
 import { fetchCreator, publicYouTubeVideo, SourceError, youtubeRequest } from "./adapters.js";
 import { saveVideo, queueVideo, publishSharedVideo, sourceIdentity, visibleVideo } from "./store.js";
@@ -8,7 +9,7 @@ export async function syncCreator(db, cfg, id, fetchSource = fetchCreator, { fir
   const now = Date.now();
   const c = db.prepare("SELECT * FROM creators WHERE id=?").get(id);
   const shared = Boolean(db.prepare("SELECT 1 FROM worker_state WHERE key=?").get("user-import:" + id));
-  if (!c || (cfg.env.USER_IMPORTS_ONLY === "true" && !shared) ||
+  if (!c || creatorIsBlocked(db,c) || (cfg.env.USER_IMPORTS_ONLY === "true" && !shared) ||
       (cfg.env.DISABLE_SNAPCHAT_IMPORTS === "true" && c.platform === "snapchat"))
     return { skipped: true };
   const lock = db
@@ -120,13 +121,14 @@ export async function syncCreator(db, cfg, id, fetchSource = fetchCreator, { fir
         });
         if (!Array.isArray(result.items) || result.error)
           throw new Error("Could not verify YouTube embeds.");
-        const playable = new Set(result.items.filter(publicYouTubeVideo).map((v) => v.id));
+        const playable = new Set(result.items.filter(v => publicYouTubeVideo(v) && !creatorIsBlocked(db,{platform:"youtube",remoteId:v.snippet?.channelId})).map((v) => v.id));
         for (const id of batch) playback.set("youtube:" + id, playable.has(id));
       }
     }
     // Keep network calls outside the transaction, then commit the entire validated batch.
     db.exec("BEGIN IMMEDIATE");
     try {
+      if (creatorIsBlocked(db,c)) { db.exec("ROLLBACK"); return {skipped:true}; }
       for (const batch of pages)
         for (const v of batch.videos) {
           if (v.platform !== c.platform)
@@ -232,7 +234,8 @@ export async function tick(db, cfg, fetchSource) {
       `SELECT c.id FROM creators c
        LEFT JOIN backfills b ON b.creator_id=c.id
        LEFT JOIN worker_state w ON w.key='user-import:' || c.id
-       WHERE c.next_sync<=? AND c.lease_until<?
+       WHERE NOT EXISTS(SELECT 1 FROM worker_state blocked WHERE blocked.key='blocked-creator:'||c.id)
+         AND c.next_sync<=? AND c.lease_until<?
          AND (?=0 OR w.key IS NOT NULL)
          AND (?=0 OR c.platform!='snapchat')
        ORDER BY CASE WHEN w.key IS NOT NULL AND (b.cursor IS NULL OR b.cursor!='done') THEN 0 ELSE 1 END,

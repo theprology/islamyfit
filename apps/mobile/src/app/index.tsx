@@ -1,3 +1,6 @@
+import { useConstrainedPlayback } from "../lib/playback-budget";
+import { acceptStartupMetadata, beginStartupValidation, mergeStartupVideo, withStartupPlaybackId, type StartupValidation } from "../lib/startup-feed";
+import { readStartupFeed, saveStartupFeed } from "../lib/startup-feed-storage";
 import { requireOptionalNativeModule } from "expo-modules-core";
 import { useFullscreen, isFullscreen } from "../lib/fullscreen-mode";
 import {
@@ -31,7 +34,7 @@ import Shell from "../components/Shell";
 import Player from "../components/Player";
 import { exclusivePlayback } from "../lib/exclusive-playback";
 import PlaybackLoading from "../components/PlaybackLoading";
-import { canPrepareNext, inPlaybackLookahead, PLAYBACK_WINDOW_SIZE } from "../lib/native-player-url";
+import { canPrepareNext, inPlaybackLookahead, inYoutubePreparationWindow, PLAYBACK_WINDOW_SIZE } from "../lib/native-player-url";
 import { Button } from "../components/ui";
 import { api, message, Reaction, Video, warmGuestSession } from "../lib/api";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -49,13 +52,8 @@ import {
   savePreferences,
   Preferences,
 } from "../lib/preferences";
+const startupVideo: Video = {id:"__startup__",platform:"youtube",demo:false,url:"about:blank",embedPath:"",title:"",description:"",thumbnail:null,creator:"",handle:"",publishedAt:0,reactions:{},myReaction:null};
 const reactions = [
-  {
-    kind: "like",
-    icon: "thumbs-up-outline",
-    active: "thumbs-up",
-    label: "Like",
-  },
   { kind: "love", icon: "heart-outline", active: "heart", label: "Love" },
   {
     kind: "inspired",
@@ -80,6 +78,11 @@ export default function Feed() {
     : wide
       ? Math.min(560, Math.round((screenHeight * 9) / 16), width - 170)
       : width;
+  const startupId = useRef<string | null>(null);
+  const startupAttempted = useRef(false);
+  const startupPreview = useRef<Video | null>(null);
+  const startupValidation = useRef<Promise<StartupValidation | null> | null>(null);
+  const [initialMediaRequested,setInitialMediaRequested] = useState(false);
   const [videos, setVideos] = useState<Video[]>([]),
     [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
@@ -109,7 +112,9 @@ export default function Feed() {
   const [selectedCreator, setSelectedCreator] =
     useState<FavoriteCreator | null>(null);
   const [sourceUrl, setSourceUrl] = useState<string | null>(null);
-  const ownsAudioSession = focused && videos.length > 0 && !sourceUrl;
+  const constrainedPlayback = useConstrainedPlayback(focused && appActive);
+  const [allocatedVideos,setAllocatedVideos] = useState<Set<string>>(()=>new Set());
+  const ownsAudioSession = focused && (videos.length > 0 || (loading && Platform.OS === "ios")) && !sourceUrl;
   useEffect(() => {
     if (Platform.OS !== "ios" || !ownsAudioSession) return;
     // Keep audio active across clips so a swipe never restarts the session.
@@ -124,6 +129,11 @@ export default function Feed() {
     const timer = setTimeout(() => setNotice(""), 3500);
     return () => clearTimeout(timer);
   }, [notice]);
+  useEffect(() => {
+    if (!error) return;
+    const timer = setTimeout(() => setError(""), 6000);
+    return () => clearTimeout(timer);
+  }, [error]);
   const reactionLock = useRef(false);
   const recentVideos = useRef<string[]>([]);
   const feedExclusions = useRef<string[]>([]);
@@ -133,19 +143,27 @@ export default function Feed() {
   const pendingSeen = useRef(new Set<string>());
   const writingSeen = useRef(false);
   const sharedPass = useRef(false);
+  const [mediaPrepared, setMediaPrepared] = useState<Set<string>>(() => new Set());
   const [playingVideoId, setPlayingVideoId] = useState<string | null>(null);
   const feedGeneration = useRef(0);
   const advanceWhenLoaded = useRef(false);
   useEffect(() => {
     void warmGuestSession();
-    void Promise.all([
-      readPreferences(),
-      readRecentVideos(),
-      readFavorites(),
-    ]).then(([value, recent, savedFavorites]) => {
+    const freshPreferences = readPreferences();
+    const freshRecent = readRecentVideos();
+    const freshFavorites = readFavorites();
+    const watched = readWatchedVideos();
+    if (Platform.OS === "ios") {
+      startupValidation.current ??= Promise.all([readStartupFeed(), freshRecent]).then(([cached, recent]) =>
+        beginStartupValidation(cached, new Set([...watched, ...recent]), blockedVideos.current, (id) =>
+          api(`/api/playback/youtube/${id}?startup=1`),
+        ),
+      );
+    }
+    void Promise.all([freshPreferences, freshRecent, freshFavorites]).then(([value, recent, savedFavorites]) => {
       setFavorites(savedFavorites);
       recentVideos.current = recent;
-      watchedVideos.current = new Set([...readWatchedVideos(), ...recent]);
+      watchedVideos.current = new Set([...watched, ...recent]);
       setPreferences(value);
       setPreferencesReady(true);
     });
@@ -155,7 +173,7 @@ export default function Feed() {
     void savePreferences(value);
   };
   const platform = "all";
-  const filters = `platform=${platform}&language=${preferences.language}&countries=${encodeURIComponent(preferences.countries.length ? [...preferences.countries].sort().join(",") : "worldwide")}&live=${live}&favorites=${favorites
+  const filters = `platform=${platform}&language=${selectedCreator ? "all" : preferences.language}&countries=${encodeURIComponent(!selectedCreator && preferences.countries.length ? [...preferences.countries].sort().join(",") : "worldwide")}&live=${live}&favorites=${favorites
     .map((c) => c.id)
     .sort()
     .join(",")}${selectedCreator ? `&creator=${selectedCreator.id}` : ""}`;
@@ -177,13 +195,31 @@ export default function Feed() {
       if (!preferencesReady) return;
       const generation = ++feedGeneration.current;
       if (!quiet) setLoading(true);
+      let acceptPreview = true;
       try {
         if (!quiet) {
           feedExclusions.current = selectedCreator ? [] : [...recentVideos.current];
         }
+        if(Platform.OS === 'ios' && !quiet && !live && !selectedCreator && !startupAttempted.current) {
+          startupAttempted.current=true;
+          const validation = startupValidation.current;
+          startupValidation.current = null;
+          void (async()=>{
+            const candidate = await validation;
+            if (!candidate || candidate.scope !== filters) return;
+            const metadata = await candidate.metadata;
+            if (!acceptPreview || feedGeneration.current !== generation || startupId.current) return;
+            const first = acceptStartupMetadata(candidate, metadata, filters, watchedVideos.current,
+              blockedVideos.current, preferences.language, preferences.countries);
+            if (!first) return;
+            startupPreview.current=first;startupId.current=first.id;
+            setVideos([first]);setLoading(false);setError("");
+          })();
+        }
         const feed = await requestFeed(
           `/api/feed?${filters}&exclude=${feedExclusions.current.join(",")}`,
         );
+        acceptPreview = false;
         if (generation !== feedGeneration.current) return;
         if (quiet) {
           setVideos((old) => {
@@ -194,13 +230,25 @@ export default function Feed() {
           });
         } else {
           sharedPass.current = feed.sharedPass === true;
-          setVideos(
-            mixFeed(unseenFeedItems(feed.items, watchedVideos.current, new Set([...blockedVideos.current, ...skipped.current]))),
-          );
+          let incoming=mixFeed(unseenFeedItems(feed.items, selectedCreator ? new Set<string>() : watchedVideos.current, new Set([...blockedVideos.current, ...skipped.current])));
+          let preview=startupPreview.current;
+          if(preview && (blockedVideos.current.has(preview.id) || blockedVideos.current.has(preview.watchKey||''))) preview=null;
+          if(preview) incoming=mergeStartupVideo(preview,incoming,blockedVideos.current);
+          if (Platform.OS === "ios" && !preview && (startupId.current || !incoming.length || incoming[0].platform !== "youtube")) await exclusivePlayback.stopForNavigation();
+          if (generation !== feedGeneration.current) return;
+          if (Platform.OS === "ios" && !startupId.current && incoming[0]?.platform === "youtube") {
+            startupId.current = incoming[0].id;
+            incoming[0] = withStartupPlaybackId(incoming[0]);
+          }
+          startupPreview.current=null;
+          if(Platform.OS === 'ios' && !live && !selectedCreator) void saveStartupFeed({scope:filters,savedAt:Date.now(),items:feed.items.filter(v=>v.platform==='youtube'&&!v.isLive&&!v.demo).slice(0,30)});
+          setVideos(incoming);
           setCursor(feed.nextCursor);
           dragStart.current = null;
           committedReel.current = null;
           setActive(0);
+          if(!preview) setPlayingVideoId(null);
+          setMediaPrepared(new Set());
           setPreparedThrough(1);
           setSettledPlaybackIndex(0);
           setSettledPageIndex(0);
@@ -210,10 +258,11 @@ export default function Feed() {
       } catch (e) {
         setError(message(e));
       } finally {
+        acceptPreview = false;
         if (!quiet && generation === feedGeneration.current) setLoading(false);
       }
     },
-    [filters, preferencesReady, requestFeed, selectedCreator],
+    [filters, preferencesReady, requestFeed, selectedCreator, live, preferences.language, preferences.countries],
   );
   useFocusEffect(
     useCallback(() => {
@@ -239,8 +288,11 @@ export default function Feed() {
     requestAnimationFrame(() => list.current?.scrollToOffset({ offset: result.active * previous.height, animated: false }));
     if (result.exhausted) void load();
   }, [load]);
+  const hasFeedItems = videos.length > 0;
   useEffect(() => {
-    if (!focused || !appActive) return;
+    // Both entry paths check current server visibility before exposing a clip.
+    // An empty iOS feed does not need to replay all historical removals first.
+    if (!focused || !appActive || (Platform.OS === "ios" && !hasFeedItems)) return;
     let cancelled = false, checking = false;
     const refreshRemovals = async () => {
       if (checking) return;
@@ -261,7 +313,7 @@ export default function Feed() {
     void refreshRemovals();
     const timer = setInterval(() => void refreshRemovals(), 2000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [focused, appActive, removeBlocked]);
+  }, [focused, appActive, hasFeedItems, removeBlocked]);
   useEffect(() => {
     if (!focused || !appActive) return;
     const flush = async () => {
@@ -313,7 +365,7 @@ export default function Feed() {
         `/api/feed?${filters}&exclude=${feedExclusions.current.join(",")}&cursor=${encodeURIComponent(cursor)}`,
       );
       if (generation !== feedGeneration.current) return;
-      setVideos(old => [...old, ...mixFeed(unseenFeedItems(feed.items, watchedVideos.current, new Set([...blockedVideos.current, ...skipped.current]), old))]);
+      setVideos(old => [...old, ...mixFeed(unseenFeedItems(feed.items, selectedCreator ? new Set<string>() : watchedVideos.current, new Set([...blockedVideos.current, ...skipped.current]), old))]);
       setCursor(feed.nextCursor);
       setError("");
     } catch (e) {
@@ -321,7 +373,7 @@ export default function Feed() {
     } finally {
       if (loadingMore.current === generation) loadingMore.current = null;
     }
-  }, [cursor, filters, requestFeed]);
+  }, [cursor, filters, requestFeed, selectedCreator]);
   const nearFeedEnd = videos.length - active <= 7;
   useEffect(() => {
     if (focused && appActive && !loading && !fullscreen && nearFeedEnd)
@@ -394,27 +446,29 @@ export default function Feed() {
       }),
     ]).start(() => setLikeFeedback(null));
   };
-  const react = async (v: Video, kind: Reaction, ensureLiked = false) => {
+  const react = async (v: Video, kind: Reaction, ensureLoved = false) => {
     if (busy || reactionLock.current) return;
-    if (ensureLiked && v.myReaction === "like") {
+    if (ensureLoved && (v.myReactions || [v.myReaction]).includes("love")) {
       showLikeFeedback(v.id);
       return;
     }
     reactionLock.current = true;
     setBusy(true);
     try {
+      setError("");
       const updated = await api<Video>(
         `/api/videos/${v.id}/reactions`,
         {
           method: "PUT",
           body: JSON.stringify({
-            kind: ensureLiked ? "like" : v.myReaction === kind ? null : kind,
+            kind,
+            selected: ensureLoved || !(v.myReactions || [v.myReaction]).includes(kind),
           }),
         },
         true,
       );
       setVideos((old) => old.map((x) => (x.id === updated.id ? updated : x)));
-      if (updated.myReaction === "like") showLikeFeedback(v.id);
+      if ((updated.myReactions || [updated.myReaction]).includes("love")) showLikeFeedback(v.id);
     } catch (e) {
       setError(message(e));
     } finally {
@@ -527,16 +581,26 @@ export default function Feed() {
     }
   };
   const card = ({ item: v, index }: { item: Video; index: number }) => {
-    // Keep one upcoming iOS YouTube clip and one silent previous clip.
-    // Extra simultaneous media loads compete with foreground playback.
+    if (v.id === startupVideo.id) return (
+      <View testID="reel-frame" style={{height,width:"100%",backgroundColor:"#000"}}>
+        <View testID="reel-player" style={StyleSheet.absoluteFill}><Player video={v} active={focused && !sourceUrl} /></View>
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill,s.empty]}><PlaybackLoading label="Loading videos" /></View>
+      </View>
+    );
+    // Give the initial provider bootstrap priority until it requests media.
+    // The next clip still prepares before the first frame, rather than waiting
+    // for foreground playback to finish starting.
+    // After a swipe settles, start preparing the next clip even if the
+    // foreground video is buffering. The second waits for both to be ready.
+    const foregroundAvailable=playingVideoId===videos[active]?.id || videos[active]?.platform!=='youtube';
     const inLookahead = Platform.OS === "ios" && v.platform === "youtube"
-      ? index === active + 1 && index <= settledPlaybackIndex + 1
+      ? inYoutubePreparationWindow(index, active, foregroundAvailable, mediaPrepared.has(videos[active + 1]?.id), active !== 0 || initialMediaRequested || foregroundAvailable, {constrained:constrainedPlayback,settled:settledPageIndex===active,alreadyPreparing:allocatedVideos.has(v.id)})
       : inPlaybackLookahead(index, active, preparedThrough);
     const prepare = (Platform.OS === "web"
       ? v.platform === "youtube" && !v.demo && !v.isLive && index === active + 1
       : inLookahead && canPrepareNext(v, Platform.OS)) &&
       focused && appActive && !fullscreen && !floating && !sourceUrl;
-    const retain = Platform.OS === "ios" && v.platform === "youtube" && index < active && index >= Math.min(active - 1, settledPlaybackIndex - 1) && focused && appActive && !fullscreen && !floating && !sourceUrl;
+    const retain = (!constrainedPlayback || index >= settledPlaybackIndex) && Platform.OS === "ios" && v.platform === "youtube" && index < active && index >= Math.min(active - 1, settledPlaybackIndex - 1) && focused && appActive && !fullscreen && !floating && !sourceUrl;
     return (
     <View
       testID="reel-frame"
@@ -552,11 +616,14 @@ export default function Feed() {
           preload={prepare}
           retain={retain}
           active={index === active && focused && !sourceUrl}
+          onMediaPrepared={(ready) => setMediaPrepared(prior => { if(prior.has(v.id) === ready) return prior; const next = new Set(prior); if(ready) next.add(v.id); else next.delete(v.id); return next; })}
+          onPreparing={() => setAllocatedVideos(prior=>{if(prior.has(v.id)) return prior;const next=new Set(prior);next.add(v.id);return next;})}
+          onMediaRequested={() => { if(index === 0) setInitialMediaRequested(true); }}
           onPlaybackStarted={() => {
             setPlayingVideoId(v.id);
             setPreparedThrough((prior) => Math.max(prior, index + PLAYBACK_WINDOW_SIZE - 1));
           }}
-          onDoubleTap={() => void react(v, "like", true)}
+          onDoubleTap={() => void react(v, "love", true)}
           onSourceLink={setSourceUrl}
           onNext={next}
           onEnded={preferences.autoplay && appActive ? next : undefined}
@@ -603,9 +670,9 @@ export default function Feed() {
             key={r.kind}
             accessibilityRole="button"
             accessibilityLabel={`${r.label} video`}
-            aria-pressed={v.myReaction === r.kind}
+            aria-pressed={(v.myReactions || [v.myReaction]).includes(r.kind)}
             accessibilityState={{
-              selected: v.myReaction === r.kind,
+              selected: (v.myReactions || [v.myReaction]).includes(r.kind),
               disabled: busy,
             }}
             disabled={busy}
@@ -614,22 +681,22 @@ export default function Feed() {
           >
             <Animated.View
               style={
-                likeFeedback === v.id && r.kind === "like"
+                likeFeedback === v.id && r.kind === "love"
                   ? { transform: [{ scale: likeScale }] }
                   : undefined
               }
             >
               <Ionicons
                 name={
-                  likeFeedback === v.id && r.kind === "like"
+                  likeFeedback === v.id && r.kind === "love"
                     ? "heart"
-                    : v.myReaction === r.kind
+                    : (v.myReactions || [v.myReaction]).includes(r.kind)
                       ? r.active
                       : r.icon
                 }
                 size={height < 600 ? 26 : 31}
                 color={
-                  v.myReaction === r.kind
+                  (v.myReactions || [v.myReaction]).includes(r.kind)
                     ? r.kind === "love"
                       ? "#FE365D"
                       : "#45D6C5"
@@ -719,17 +786,17 @@ export default function Feed() {
             );
           }}
         >
-          {loading ? (
+          {loading && Platform.OS !== "ios" ? (
             <View style={s.empty}>
               <PlaybackLoading label="Loading videos" />
             </View>
-          ) : videos.length ? (
+          ) : (videos.length || (loading && Platform.OS === "ios")) ? (
             <FlatList
               ref={list}
-              data={videos}
+              data={videos.length ? videos : [startupVideo]}
               renderItem={card}
-              keyExtractor={(v) => v.id}
-              scrollEnabled={!fullscreen && !floating}
+              keyExtractor={(v) => Platform.OS === "ios" && (v.id === startupVideo.id || v.id === startupId.current) ? "first-player" : v.id}
+              scrollEnabled={!loading && !fullscreen && !floating}
               removeClippedSubviews={false}
               pagingEnabled
               snapToInterval={height}
@@ -753,7 +820,7 @@ export default function Feed() {
               onEndReachedThreshold={1}
               windowSize={Platform.OS === "web" ? 3 : 2 * PLAYBACK_WINDOW_SIZE - 1}
               initialNumToRender={Platform.OS === "web" ? 2 : PLAYBACK_WINDOW_SIZE}
-              extraData={{ active, preparedThrough, settledPlaybackIndex, height, busy, focused, appActive, floating, fullscreen }}
+              extraData={{ active, constrainedPlayback, allocatedVideos, initialMediaRequested, mediaPrepared, playingVideoId, preparedThrough, settledPlaybackIndex, height, busy, focused, appActive, floating, fullscreen }}
             />
           ) : (
             <View style={s.empty}>

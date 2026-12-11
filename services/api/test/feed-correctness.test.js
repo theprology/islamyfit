@@ -81,3 +81,81 @@ test('removing cached videos preserves the selected identity and never replays a
  r=pruneRemovedFeed(rows,2,new Set(['key-c']));assert.equal(r.items[r.active].id,'d');
  r=pruneRemovedFeed(rows,3,new Set(['key-d']));assert.equal(r.exhausted,true);assert.deepEqual(r.items,[]);
 });
+
+test('indexed first-round pages preserve full-library ranks, history, bans and continuation',()=>{
+ const db=openStore(':memory:');
+ db.prepare('INSERT INTO sessions(id,token_hash,created_at) VALUES(?,?,?)').run('round-viewer',hash('round-viewer'),Date.now());
+ for(let i=0;i<75;i++){
+  const id='00000000-0000-4000-8000-'+String(i).padStart(12,'0');
+  db.prepare("INSERT INTO creators(id,source_key,platform,handle,url,name,state,message,created_at) VALUES(?,?,'youtube',?,?,'Creator','active','',?)").run(id,'channel:'+i,'channel/'+i,'https://youtube.com/channel/'+i,Date.now());
+  db.prepare('INSERT INTO worker_state(key,value) VALUES(?,?)').run('user-import:'+id,'1');
+  for(let j=0;j<3;j++)saveVideo(db,{...clip(i*3+j),creatorId:id,remoteId:'s'+String(i*3+j).padStart(10,'0')});
+ }
+ const base={...cfg,env:{...cfg.env,USER_IMPORTS_ONLY:'false'}},fast={...cfg,env:{...cfg.env,USER_IMPORTS_ONLY:'true'}};
+ const now=Date.now(),original=Date.now;Date.now=()=>now;
+ try{
+  for(const shuffleSeed of ['0123456789abcdef','fedcba9876543210']){
+   const first=feedPage(db,base,{limit:15,shuffleSeed});
+   const options=[{limit:15,shuffleSeed},{limit:15,shuffleSeed,exclude:first.page.slice(0,5).map(v=>v.id)},
+    {limit:15,shuffleSeed,watched:first.page.map(v=>hash('watched:'+v.source_key))},
+    {limit:90,shuffleSeed},{limit:15,shuffleSeed,sessionId:'round-viewer'}];
+   for(const opts of options)assert.deepEqual(feedPage(db,fast,opts),feedPage(db,base,opts));
+   rememberSeen(db,'round-viewer',first.page.slice(0,4).map(v=>hash('watched:'+v.source_key)));
+   const banned=first.page[6];db.prepare('INSERT OR IGNORE INTO removals(source_key,session_id,created_at,reason) VALUES(?,?,?,?)').run('watch:'+hash('watched:'+banned.source_key),'round-viewer',now,'test');
+   const a=feedPage(db,base,{limit:15,shuffleSeed,sessionId:'round-viewer'}),b=feedPage(db,fast,{limit:15,shuffleSeed,sessionId:'round-viewer'});
+   assert.deepEqual(a,b);assert.deepEqual(feedPage(db,fast,{limit:15,cursor:b.nextCursor}),feedPage(db,base,{limit:15,cursor:a.nextCursor}));
+  }
+ }finally{Date.now=original;db.close();}
+});
+
+test('a reusable startup shell resolves only currently eligible YouTube videos',async t=>{
+ const {db,call}=await server(t);
+ const v=db.prepare("SELECT * FROM videos LIMIT 1").get();
+ assert.equal((await call('/embed/youtube-shell')).status,200);
+ const resolved=await call('/api/playback/youtube/'+v.id);
+ assert.equal(resolved.status,200);assert.equal(resolved.data.remoteId,v.remote_id);assert.equal(resolved.data.video.id,v.id);
+ const session=(await call('/api/sessions','POST',{})).data;
+ await call('/api/watched','POST',{keys:[resolved.data.video.watchKey]},session.token);
+ assert.equal((await call('/api/playback/youtube/'+v.id+'?startup=1','GET',undefined,session.token)).status,409,'server history must also exclude a cached startup item');
+ assert.equal((await call('/api/playback/youtube/'+v.id,'GET',undefined,session.token)).status,200,'an already-playing video can still resume');
+ db.prepare('UPDATE videos SET available=0 WHERE id=?').run(v.id);
+ assert.equal((await call('/api/playback/youtube/'+v.id)).status,404);
+ assert.equal((await call('/api/playback/youtube/nonexistent')).status,404);
+ const shell=(await call('/embed/youtube-shell')).data;
+ assert.ok(shell.includes('noorLoadYoutube'));
+ assert.ok(shell.includes('window.noorCurrentVideoId'));
+});
+
+test('creator libraries include seen videos while For you still excludes them and removals remain global',()=>{
+ const db=openStore(':memory:');
+ const creator='00000000-0000-4000-8000-000000000001';
+ db.prepare("INSERT INTO creators(id,source_key,platform,handle,url,name,state,message,created_at) VALUES(?,?,'youtube','@scholar','https://youtube.com/@scholar','Scholar','active','',?)").run(creator,'creator-fixture',Date.now());
+ db.prepare("INSERT INTO sessions(id,token_hash,created_at) VALUES('library-viewer','library-viewer',?)").run(Date.now());
+ for(let i=0;i<4;i++)saveVideo(db,{...clip(i),creatorId:creator});
+ const rows=db.prepare('SELECT * FROM videos').all();const keys=rows.map(v=>hash('watched:'+v.source_key));
+ rememberSeen(db,'library-viewer',keys);
+ assert.equal(feedPage(db,cfg,{limit:30,sessionId:'library-viewer',watched:keys}).page.length,0);
+ assert.equal(feedPage(db,cfg,{limit:30,creator,sessionId:'library-viewer',watched:keys}).page.length,4);
+ db.prepare("INSERT INTO removals(source_key,session_id,created_at,reason) VALUES(?,'library-viewer',?,'test')").run(rows[0].source_key,Date.now());
+ const page=feedPage(db,cfg,{limit:30,creator,sessionId:'library-viewer',watched:keys}).page;
+ assert.equal(page.length,3);assert.ok(page.every(v=>v.id!==rows[0].id));db.close();
+});
+
+test('database contention returns a retryable service response without exposing internal errors',async t=>{
+ const {db,call}=await server(t);const original=db.prepare.bind(db);
+ db.prepare=sql=>{if(sql.startsWith('INSERT INTO sessions'))throw Object.assign(new Error('database is locked; private detail'),{errcode:5,code:'ERR_SQLITE_ERROR'});return original(sql)};
+ const result=await call('/api/sessions','POST');assert.equal(result.status,503);
+ assert.equal(result.data.code,'SERVER_BUSY');assert.match(result.data.error,/library is busy/);assert.doesNotMatch(result.data.error,/private detail|SQLITE/);
+});
+
+test('Love and Inspired can coexist and clearing one preserves the other, with legacy client compatibility',async t=>{
+ const {call,db}=await server(t);const token=(await call('/api/sessions','POST')).data.token;
+ const video=(await call('/api/feed?limit=1')).data.items[0];const url='/api/videos/'+video.id+'/reactions';
+ let result=await call(url,'PUT',{kind:'love',selected:true},token);assert.deepEqual(result.data.myReactions,['love']);
+ result=await call(url,'PUT',{kind:'inspired',selected:true},token);assert.deepEqual(new Set(result.data.myReactions),new Set(['love','inspired']));
+ assert.equal(result.data.reactions.love,1);assert.equal(result.data.reactions.inspired,1);
+ result=await call(url,'PUT',{kind:'love',selected:true},token);assert.equal(result.data.reactions.love,1,'idempotent requests cannot duplicate votes');
+ result=await call(url,'PUT',{kind:'love',selected:false},token);assert.deepEqual(result.data.myReactions,['inspired']);
+ result=await call(url,'PUT',{kind:'love'},token);assert.deepEqual(result.data.myReactions,['love'],'older clients still replace their selection');
+ await call(url,'PUT',{kind:null},token);assert.equal(db.prepare('SELECT COUNT(*) n FROM reactions').get().n,0);
+});

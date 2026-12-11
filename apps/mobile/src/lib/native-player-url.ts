@@ -30,6 +30,7 @@ export function nativePlayerUrl(
   api: string,
   platform: string,
   deferredPlayback: boolean,
+  initialForeground = false,
 ): string {
   if (platform === "android" && video.platform === "snapchat" && !video.demo) {
     try {
@@ -48,8 +49,21 @@ export function nativePlayerUrl(
         return `https://www.snapchat.com/spotlight/${id}/embed`;
     } catch {}
   }
+  if (platform === "ios" && video.platform === "youtube" && !video.demo && initialForeground) return `${api}${video.embedPath}?autoplay=0&initial=1`;
   const query = deferredPlayback
-    ? video.platform === "snapchat" ? "?player=web&autoplay=0" : "?autoplay=0"
+    ? video.platform === "snapchat" ? "?player=web&autoplay=0" : platform === "ios" && video.platform === "youtube" ? "?autoplay=0&prepareBuffer=1" : "?autoplay=0"
     : "";
   return `${api}${video.embedPath}${query}`;
+}
+
+// Prepare the actual next clip immediately. Start a second upcoming download only
+// once the immediately next clip has actually decoded media, not iframe ready.
+export function inYoutubePreparationWindow(index: number, active: number, foregroundStarted: boolean, nextDecoded: boolean, foregroundRequested = true, budget: {constrained?: boolean; settled?: boolean; alreadyPreparing?: boolean} = {}): boolean {
+  if(index<=active || index>active+2) return false;
+  // Keep an existing request alive through a handoff; never remount it simply
+  // because the foreground has not delivered its playing event yet.
+  if(budget.alreadyPreparing) return true;
+  if(budget.settled===false) return false;
+  if(index===active+1) return foregroundRequested;
+  return foregroundStarted && nextDecoded;
 }

@@ -35,7 +35,7 @@ export function embedHtml(v, cfg) {
       break;
     case "youtube":
       head = '<link rel="preconnect" href="https://www.youtube.com"><link rel="preconnect" href="https://s.ytimg.com" crossorigin><link rel="preload" as="script" href="https://www.youtube.com/iframe_api">';
-      body = youtubePlayer(v.remote_id, cfg.publicBase, cfg.autoplay !== false, v.id);
+      body = youtubePlayer(v.remote_id, cfg.publicBase, cfg.autoplay !== false, v.id, cfg.initialYoutube === true, cfg.warmYoutube === true, cfg.continuePreparedBuffer === true);
       break;
     case "tiktok":
       body = iframe(`https://www.tiktok.com/player/v1/${id}?autoplay=${cfg.autoplay === false ? 0 : 1}`);
@@ -135,5 +135,5 @@ document.addEventListener('pointerdown',e=>{down=!ignored(e)&&e.isPrimary?{x:e.c
 document.addEventListener('pointerup',e=>{if(!down)return;const now=Date.now(),valid=now-down.t<250&&Math.hypot(e.clientX-down.x,e.clientY-down.y)<20;down=null;if(!valid){last=null;return;}if(last&&now-last.t<320&&Math.hypot(e.clientX-last.x,e.clientY-last.y)<28){last=null;send();}else last={x:e.clientX,y:e.clientY,t:now};});
 document.addEventListener('dblclick',e=>{if(!ignored(e))send();});
 document.addEventListener('pointercancel',()=>{down=null;last=null;});})();
-</script><script>setInterval(async()=>{try{const r=await fetch('/api/videos/${encodeURIComponent(v.id)}/availability');if(r.status===404){document.querySelectorAll('video').forEach(v=>v.pause());document.body.innerHTML='<main><h1>This video has been removed.</h1><p>Swipe to continue.</p></main>'}}catch{}},15000)</script></body></html>`;
+</script><script>setInterval(async()=>{try{const id=${cfg.warmYoutube ? 'window.noorCurrentVideoId' : JSON.stringify(v.id).replace(/</g,"\\u003c")};if(!id)return;const r=await fetch('/api/videos/'+encodeURIComponent(id)+'/availability');if(r.status===404){document.querySelectorAll('video').forEach(v=>v.pause());document.body.innerHTML='<main><h1>This video has been removed.</h1><p>Swipe to continue.</p></main>'}}catch{}},15000)</script></body></html>`;
 }

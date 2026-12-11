@@ -50,3 +50,10 @@ test("the immediately upcoming player is prepared first and previously prepared 
   assert.deepEqual(positions.filter((index) => inPlaybackLookahead(index, 1, 4)), [2, 3, 4]);
   assert.deepEqual(positions.filter((index) => inPlaybackLookahead(index, 1, 5)), [2, 3, 4, 5]);
 });
+
+test('only the fresh iOS YouTube foreground player opts into parallel iframe startup',()=>{
+ const v={platform:'youtube',demo:false,url:'https://www.youtube.com/watch?v=abcdefghijk',embedPath:'/embed/id'};
+ assert.equal(nativePlayerUrl(v,'https://example.com','ios',true,true),'https://example.com/embed/id?autoplay=0&initial=1');
+ assert.equal(nativePlayerUrl(v,'https://example.com','ios',true),'https://example.com/embed/id?autoplay=0&prepareBuffer=1');
+ assert.equal(nativePlayerUrl(v,'https://example.com','android',false),'https://example.com/embed/id');
+});

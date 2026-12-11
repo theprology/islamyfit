@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { ExclusivePlayback } from '../../../apps/mobile/src/lib/exclusive-playback.ts';
-import { audioOwnershipScript } from '../../../apps/mobile/src/lib/audio-ownership.ts';
+import { audioOwnershipScript, createAudioSurface } from '../../../apps/mobile/src/lib/audio-ownership.ts';
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 test('a new player cannot become audible before the old player acknowledges revocation',async()=>{
  const gate=new ExclusivePlayback(),calls=[];let stop;
@@ -83,7 +83,7 @@ test('prepared-frame holding restores the original rate only when the surface ow
  const video={tagName:'VIDEO',readyState:4,playbackRate:1.25,currentTime:0.08,muted:false,volume:1,get paused(){return paused},pause(){paused=true},addEventListener(t,f){handlers[t]=f}};
  const window={frames:[],noorHoldYoutubeFrame:true,addEventListener(){},webkit:{messageHandlers:{ReactNativeWebView:{postMessage(){}}}}};window.top=window;
  vm.runInNewContext(audioOwnershipScript('held'),{window,document:{querySelectorAll:()=>[video]},MutationObserver:class{observe(){}}});
- assert.equal(video.playbackRate,0);assert.equal(video.currentTime,0);assert.equal(video.muted,true);assert.equal(paused,false);
+ assert.equal(video.playbackRate,0);assert.equal(video.currentTime,0.08,'holding must retain the decoded frame without a seek that invalidates its media buffer');assert.equal(video.muted,true);assert.equal(paused,false);
  window.noorSetPlaybackOwnership(true,'grant-1');assert.equal(video.playbackRate,1.25);assert.equal(video.muted,false);
  window.noorSetPlaybackOwnership(false,'revoke-2');assert.equal(paused,true);assert.equal(video.muted,true);
 });
@@ -133,4 +133,58 @@ test('a missing navigation stop acknowledgement blocks replacement and allows a 
  await gate.claim(surface);await assert.rejects(gate.stopForNavigation(),/no acknowledgement/);
  await gate.stopForNavigation();assert.equal(attempts,2);
  await gate.stopForNavigation();assert.equal(attempts,2,'an already silenced owner is not revoked again');
+});
+
+test('a provider frame that navigates during revoke receives the pending revoke again',()=>{
+ const listeners={},messages=[],commands=[],child={postMessage(data){commands.push(data)}};
+ const window={frames:[child],addEventListener(t,f){listeners[t]=f},webkit:{messageHandlers:{ReactNativeWebView:{postMessage(x){messages.push(JSON.parse(x))}}}}};window.top=window;
+ vm.runInNewContext(audioOwnershipScript('reload'),{window,document:{querySelectorAll:()=>[]},MutationObserver:class{observe(){}}});
+ listeners.message({source:child,data:{type:'noor:audio-hello',key:'reload',frame:'first-document'}});
+ window.noorSetPlaybackOwnership(true,'grant-1');
+ listeners.message({source:child,data:{type:'noor:audio-child-ack',key:'reload',request:'grant-1'}});
+ window.noorSetPlaybackOwnership(false,'revoke-2');
+ listeners.message({source:child,data:{type:'noor:audio-hello',key:'reload',frame:'replacement-document'}});
+ assert.equal(commands.at(-1).request,'revoke-2');assert.equal(commands.at(-1).active,false);
+ assert.equal(messages.some(v=>v.request==='revoke-2'),false);
+ listeners.message({source:child,data:{type:'noor:audio-child-ack',key:'reload',request:commands.at(-1).request}});
+ assert.ok(messages.some(v=>v.type==='noor:audio-ack'&&v.request==='revoke-2'));
+});
+test('a removed provider frame cannot leave a pending stop blocked, but attached frames still must acknowledge',()=>{
+ const listeners={},messages=[],child={postMessage(){}},other={postMessage(){}};let changed;
+ const window={frames:[child,other],addEventListener(t,f){listeners[t]=f},webkit:{messageHandlers:{ReactNativeWebView:{postMessage(x){messages.push(JSON.parse(x))}}}}};window.top=window;
+ vm.runInNewContext(audioOwnershipScript('removed'),{window,document:{querySelectorAll:()=>[]},MutationObserver:class{constructor(f){changed=f}observe(){}}});
+ for(const frame of window.frames)listeners.message({source:frame,data:{type:'noor:audio-hello',key:'removed',frame:'document'}});
+ window.noorSetPlaybackOwnership(false,'revoke-3');window.frames=[other];changed();
+ assert.equal(messages.some(v=>v.request==='revoke-3'),false);
+ listeners.message({source:other,data:{type:'noor:audio-child-ack',key:'removed',request:'revoke-3'}});
+ assert.ok(messages.some(v=>v.type==='noor:audio-ack'&&v.request==='revoke-3'));
+});
+
+test('native WebKit suspension gates audio handoff without waiting for background iframe JavaScript',async()=>{
+ const calls=[];let stopped,resumed,waitForResume=false;
+ const a=createAudioSurface('native',async()=>{}, {suspend:()=>new Promise(resolve=>{calls.push('suspending');stopped=resolve}),resume:()=>{calls.push('resuming');return waitForResume?new Promise(resolve=>{resumed=resolve}):Promise.resolve()}});
+ a.attach(script=>calls.push(script.includes('false')?'revoke-js':'grant-js'));
+ a.message({type:'noor:audio-ready',key:'native'});
+ const gate=new ExclusivePlayback();await gate.claim(a);calls.length=0;
+ const b={key:'next',ready:Promise.resolve(),grant:()=>calls.push('next-audible'),revoke:async()=>{}};
+ const handoff=gate.claim(b);await tick();assert.deepEqual(calls,['revoke-js','suspending']);
+ // Native completion proves the previous page cannot restart any media,
+ // even if its background JavaScript has not acknowledged the revoke yet.
+ stopped();await handoff;assert.equal(calls.at(-1),'next-audible');
+ waitForResume=true;const back=gate.claim(a);await tick();assert.equal(calls.at(-1),'resuming');resumed();await back;assert.equal(calls.at(-1),'grant-js');
+});
+test('native suspension failure cannot grant the next player sound',async()=>{
+ const a=createAudioSurface('failed-native',async()=>{}, {suspend:async()=>{throw Error('native stop failed')},resume:async()=>{}});
+ a.message({type:'noor:audio-ready',key:a.key});
+ const gate=new ExclusivePlayback();await gate.claim(a);let audible=false;
+ await assert.rejects(gate.claim({key:'next',ready:Promise.resolve(),grant:()=>{audible=true},revoke:async()=>{}}),/native stop failed/);
+ assert.equal(audible,false);
+});
+
+test('a swipe overtaking native resume re-suspends that surface before another grant',async()=>{
+ const gate=new ExclusivePlayback(),calls=[];let resume,stop;
+ const a={key:'a',ready:Promise.resolve(),prepare:()=>new Promise(r=>{calls.push('resuming-a');resume=r}),grant:()=>calls.push('a-audible'),cancelPreparation:()=>new Promise(r=>{calls.push('suspending-a');stop=r}),revoke:async()=>{}};
+ const first=gate.claim(a);await tick();
+ const last=gate.claim({key:'b',ready:Promise.resolve(),grant:()=>calls.push('b-audible'),revoke:async()=>{}});
+ resume();await tick();assert.deepEqual(calls,['resuming-a','suspending-a']);stop();await Promise.all([first,last]);assert.deepEqual(calls,['resuming-a','suspending-a','b-audible']);
 });

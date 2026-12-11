@@ -15,7 +15,7 @@
           "audio"
         ]
       },
-      "buildNumber": "77"
+      "buildNumber": "113"
     },
     "android": {
       "adaptiveIcon": {
@@ -25,7 +25,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "app.noor.community",
-      "versionCode": 18
+      "versionCode": 19
     },
     "web": {
       "favicon": "./assets/favicon.png",

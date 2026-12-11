@@ -26,7 +26,7 @@ function fence(v){if(owned)return;
 if(!retired&&window.noorHoldYoutubeFrame&&v.tagName==='VIDEO'&&v.readyState>=2&&!v.paused){
  if(!heldRates.has(v)&&!holdAttempts.has(v)){
   holdAttempts.add(v);const rate=v.playbackRate||1;let held=false;
-  try{v.playbackRate=0;if(v.playbackRate===0){heldRates.set(v,rate);v.currentTime=0;held=true}}catch{}
+  try{v.playbackRate=0;if(v.playbackRate===0){heldRates.set(v,rate);held=true}}catch{}
   send({type:'noor:prepared',decoderHeld:held,rate:v.playbackRate,position:v.currentTime,paused:v.paused});
   if(root)window.noorPreparedHeld?.(held);else window.parent.postMessage({type:'noor:audio-held',key,held},'*');
  }else if(heldRates.has(v)&&v.playbackRate!==0){try{v.playbackRate=0}catch{}}
@@ -55,20 +55,32 @@ window.addEventListener('message',e=>{
  if(d.type==='noor:audio-hello'){
    if(!Array.from(window.frames).includes(e.source))return;
    children.add(e.source);
-   e.source.postMessage({type:'noor:audio-command',key,active:owned,request:'hello-'+d.frame},'*');
+   e.source.postMessage({type:'noor:audio-command',key,active:owned,request:currentRequest||'hello-'+d.frame},'*');
  }else if(d.type==='noor:audio-held'&&root&&children.has(e.source)){window.noorPreparedHeld?.(d.held===true);
  }else if(d.type==='noor:audio-command'&&!root&&e.source===window.parent)apply(d.active,d.request);
  else if(d.type==='noor:audio-child-ack'){
    const waiting=pending.get(d.request);if(waiting){waiting.delete(e.source);acknowledge(d.request)}
  }
 });
-new MutationObserver(scan).observe(document,{childList:true,subtree:true});scan();
+function reconcileFrames(){
+ scan();
+ const live=Array.from(window.frames);
+ for(const child of children)if(!live.includes(child))children.delete(child);
+ for(const [request,waiting] of pending){
+  for(const child of waiting)if(!live.includes(child))waiting.delete(child);
+  acknowledge(request);
+ }
+}
+new MutationObserver(reconcileFrames).observe(document,{childList:true,subtree:true});scan();
 window.noorAudioReady=()=>{if(root)send({type:'noor:audio-ready'});else window.parent.postMessage({type:'noor:audio-hello',key,frame:Math.random().toString(36)},'*')};
 window.noorAudioReady();
 })();true;`;
 }
 
-export function createAudioSurface(key: string, prepare: () => Promise<void> = async () => {}) {
+export function createAudioSurface(key: string, prepare: () => Promise<void> = async () => {}, nativeControl?: {
+  suspend(): Promise<void>;
+  resume(): Promise<void>;
+}) {
   let inject: (script: string) => void = () => {};
   let ready!: () => void;
   const readiness = new Promise<void>(resolve => { ready = resolve; });
@@ -76,7 +88,8 @@ export function createAudioSurface(key: string, prepare: () => Promise<void> = a
   const acknowledgements = new Map<string, { resolve(): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
   return {
     key,
-    prepare,
+    async prepare() { await prepare(); await nativeControl?.resume(); },
+    cancelPreparation: nativeControl ? () => nativeControl.suspend() : undefined,
     attach(send: (script: string) => void) { inject = send; },
     ready: readiness,
     message(data: { type?: string; key?: string; request?: string }) {
@@ -92,6 +105,12 @@ export function createAudioSurface(key: string, prepare: () => Promise<void> = a
     grant() { inject(`window.noorSetPlaybackOwnership?.(true,${JSON.stringify('grant-')}+${++serial});true;`); },
     revoke() {
       const request = 'revoke-' + ++serial;
+      if (nativeControl) {
+        // Native WebKit suspension prevents every frame from restarting, even
+        // while its background JavaScript is delayed. No timeout grants sound.
+        inject(`window.noorSetPlaybackOwnership?.(false,${JSON.stringify(request)});true;`);
+        return nativeControl.suspend();
+      }
       return new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => { acknowledgements.delete(request); reject(new Error('The previous player did not confirm it stopped.')); }, 2000);
         acknowledgements.set(request, { resolve, reject, timer });

@@ -2,9 +2,12 @@ import { playerLoading } from "./player-loading.js";
 
 // Keep the video surface unobstructed so provider captions remain readable.
 // Islamyfit controls overlay the full-size player without resizing its video.
-export function youtubePlayer(remoteId, publicBase, autoplay = true, videoId = null) {
+export function youtubePlayer(remoteId, publicBase, autoplay = true, videoId = null, initial = false, warm = false, continuePreparedBuffer = false) {
   const safeJson = (value) => JSON.stringify(value).replace(/</g, "\\u003c");
-  return `<section id="youtube-shell"><div id="youtube-screen"><div id="youtube-player"></div></div>
+  const initialUrl = new URL("https://www.youtube.com/embed/" + encodeURIComponent(remoteId));
+  for (const [key,value] of Object.entries({enablejsapi:1,autoplay:autoplay?1:0,playsinline:1,controls:0,rel:0,origin:publicBase})) initialUrl.searchParams.set(key,String(value));
+  const initialPlayer = initial ? `<iframe id="youtube-player" title="YouTube video player" src="${initialUrl.href.replace(/&/g,"&amp;")}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>` : '<div id="youtube-player"></div>';
+  return `<section id="youtube-shell"><div id="youtube-screen">${initialPlayer}</div>
 <div id="noor-controls" aria-label="Video controls">
 <button id="toggle" aria-label="Play video" disabled>▶</button>
 <span id="elapsed">0:00</span><input id="seek" aria-label="Seek video" type="range" min="0" max="100" value="0" step="0.1" disabled><span id="duration">0:00</span>
@@ -37,18 +40,24 @@ export function youtubePlayer(remoteId, publicBase, autoplay = true, videoId = n
 
 </style><script>
 (()=>{
+let remoteId=${safeJson(remoteId)},appVideoId=${safeJson(videoId)},apiLoaded=false;
 let playRequested=${autoplay ? "true" : "false"}||Boolean(window.ReactNativeWebView&&window.noorPlaybackOwned),player,ready=false,seeking=false,ended=false,qualitySettings=false,resume=null,mutedAutoplayTried=false,autoplayMuted=false,blockedBeforeReady=false,hasPlayed=false,startRetry,reconnectTimer,mediaRetry=false,activationStarted=false;
 const send=data=>{if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(JSON.stringify(data));else window.parent.postMessage(data,${safeJson(publicBase)});};
 // Ready/cued is not media-ready. Brief muted playback requests the actual
 // next clip, then pause (never stop/reload) to retain its startup buffer.
 let preparationStarted=false,preparationTimer,preparationAnnounced=false,ownedAutoplayRetried=false;
+let resumeRequired=false;
+function pauseForPreparation(){
+  resumeRequired=true;
+  player.pauseVideo();
+}
 function prepareMedia(){
   if(!window.ReactNativeWebView||!window.noorPrepareYoutubeMedia||playRequested||preparationStarted||!ready)return;
   preparationStarted=true;
   player.mute();
   player.playVideo();
   preparationTimer=setTimeout(()=>{
-    if(!playRequested){player.pauseVideo();send({type:'noor:prepared',buffered:player.getVideoLoadedFraction?.()||0,complete:false})}
+    if(!playRequested){pauseForPreparation();send({type:'noor:prepared',buffered:player.getVideoLoadedFraction?.()||0,complete:false})}
   },8000);
 }
 function pausePreparedMedia(){
@@ -59,7 +68,7 @@ function pausePreparedMedia(){
       if(!preparationAnnounced){preparationAnnounced=true;send({type:'noor:prepared',buffered:player.getVideoLoadedFraction?.()||0,decoderHeld:true});}
       return true;
     }
-    player.pauseVideo();
+    pauseForPreparation();
     // Rewind without replacing the video. Keep further media requests enabled;
     // allowSeekAhead=false can strand WebKit at the initial buffered range.
     player.seekTo?.(0,true);
@@ -70,7 +79,7 @@ function pausePreparedMedia(){
 window.noorPreparedHeld=held=>{
   if(playRequested)return;
   window.noorHoldYoutubeFrame=held;
-  if(held){clearTimeout(preparationTimer);preparationAnnounced=true;send({type:'noor:prepared',buffered:player.getVideoLoadedFraction?.()||0,complete:true,decoderHeld:true});}
+  if(held){clearTimeout(preparationTimer);pauseForPreparation();${continuePreparedBuffer ? 'player.seekTo?.(0,true);' : ''}preparationAnnounced=true;send({type:'noor:prepared',buffered:player.getVideoLoadedFraction?.()||0,complete:true,decoderHeld:true});}
   else pausePreparedMedia();
 };
 function stopNativeStartup(){clearTimeout(reconnectTimer)}
@@ -90,6 +99,12 @@ function watchNativeStartup(){
 }
 function playOnActivation(restoring=false){
   const native=Boolean(window.ReactNativeWebView);
+  // Autoplay can precede IFrame API attachment. Adopt that foreground state
+  // only when we haven't since requested a pause that the API may not reflect.
+  if(playRequested&&!hasPlayed&&!resumeRequired&&player.getPlayerState?.()===1){
+    hasPlayed=true;stopNativeStartup();clearTimeout(startRetry);
+    send({type:'noor:playback-state',playing:true});
+  }
   if(native&&activationStarted)return;
   activationStarted=true;
   ownedAutoplayRetried=false;
@@ -99,7 +114,7 @@ function playOnActivation(restoring=false){
     if(player.getVolume?.()===0)player.setVolume?.(100);
   }
   watchNativeStartup();
-  if((preparationStarted&&!window.noorHoldYoutubeFrame)||!native||player.getPlayerState?.()!==1)player.playVideo?.();
+  if(resumeRequired||(preparationStarted&&!window.noorHoldYoutubeFrame)||!native||player.getPlayerState?.()!==1)player.playVideo?.();
   if(!native||hasPlayed||startRetry!=null)return;
   startRetry=setTimeout(()=>{if(ready&&!hasPlayed&&[-1,2,5].includes(player.getPlayerState?.())){
     if(!window.noorPlaybackOwned&&!mutedAutoplayTried&&player.mute){
@@ -110,12 +125,13 @@ function playOnActivation(restoring=false){
     // An unstarted player can already be working on the original cue.
     // Reload only if it is still unstarted after the automatic play request.
     if(${!autoplay}&&!restoring&&player.getPlayerState?.()===-1&&player.loadVideoById)
-      player.loadVideoById(${safeJson(remoteId)},0);
+      player.loadVideoById(remoteId,0);
     else player.playVideo?.();
   }},900);
 }
-window.noorSuspend=(mediaFenced=false)=>{playRequested=false;activationStarted=false;hasPlayed=false;clearTimeout(startRetry);clearTimeout(preparationTimer);stopNativeStartup();reconnectTimer=null;if(ready&&!mediaFenced){player.mute?.();player.pauseVideo?.()}};
-window.noorPlay=()=>{if(playRequested&&!window.ReactNativeWebView)return;playRequested=true;if(ready&&!hasPlayed)playOnActivation()};
+window.noorSuspend=(mediaFenced=false)=>{playRequested=false;activationStarted=false;hasPlayed=false;resumeRequired=true;clearTimeout(startRetry);clearTimeout(preparationTimer);stopNativeStartup();reconnectTimer=null;if(ready&&!mediaFenced){player.mute?.();player.pauseVideo?.()}};
+window.noorResume=()=>{if(ready&&playRequested&&window.noorPlaybackOwned&&!ended){player.unMute?.();player.playVideo()}};
+window.noorPlay=()=>{if(playRequested&&!window.ReactNativeWebView)return;playRequested=true;${warm ? 'mountInitialFrame();maybeCreate();' : ''}if(ready&&!hasPlayed)playOnActivation()};
 if(!window.ReactNativeWebView&&${!autoplay}){
   let parentOrigin=${safeJson(publicBase)};
   if(document.referrer){try{parentOrigin=new URL(document.referrer).origin}catch{}}
@@ -175,13 +191,43 @@ function createPlayer(){
     appliedCaptionDefault=true;
     target.unloadModule('captions');
   }
-  player=new YT.Player('youtube-player',{host:window.ReactNativeWebView?'https://www.youtube.com':'https://www.youtube-nocookie.com',videoId:${safeJson(remoteId)},width:'100%',height:'100%',playerVars:{...(!window.ReactNativeWebView?{playlist:${safeJson(remoteId)},loop:0}:{}),controls:qualitySettings?1:0,start:resume?Math.floor(resume.time):0,playsinline:1,autoplay:window.ReactNativeWebView?${autoplay ? 1 : 0}:0,rel:0,origin:${safeJson(publicBase)}},events:{onApiChange:applyCaptionDefault,onReady:()=>{ready=true;prepareMedia();
+  const options={host:window.ReactNativeWebView?'https://www.youtube.com':'https://www.youtube-nocookie.com',videoId:${warm ? 'remoteId' : safeJson(remoteId)},width:'100%',height:'100%',playerVars:{...(!window.ReactNativeWebView?{playlist:remoteId,loop:0}:{}),controls:qualitySettings?1:0,start:resume?Math.floor(resume.time):0,playsinline:1,autoplay:window.ReactNativeWebView?${autoplay ? 1 : 0}:0,rel:0,origin:${safeJson(publicBase)}},events:{onApiChange:applyCaptionDefault,onReady:()=>{ready=true;prepareMedia();
   if(window.ReactNativeWebView&&playRequested&&!resume){
     if(blockedBeforeReady){mutedAutoplayTried=true;autoplayMuted=true;player.mute?.();}
     playOnActivation();
   }
-  el('quality').disabled=false;toggle.disabled=false;mute.disabled=false;const rates=player.getAvailablePlaybackRates?.()||[1];el('speed').innerHTML=rates.map(rate=>'<option value="'+rate+'">'+rate+'×</option>').join('');el('speed').value=String(player.getPlaybackRate?player.getPlaybackRate():1);el('speed').disabled=rates.length<2;try{const preferred=Number(localStorage.getItem('islamyfit-speed'));if(rates.includes(preferred))player.setPlaybackRate(preferred)}catch{}const restoring=!!resume;if(restoring)activationStarted=false;const shouldAutoplay=resume?resume.playing:playRequested;if(resume){player.seekTo(resume.time,true);player.setPlaybackRate(resume.rate);if(resume.muted)player.mute();else player.unMute();if(!resume.playing)player.pauseVideo();resume=null;}if(shouldAutoplay){if(blockedBeforeReady){mutedAutoplayTried=true;autoplayMuted=true;player.mute?.();}else if(!window.ReactNativeWebView&&!restoring&&!mutedAutoplayTried){player.unMute?.();if(player.getVolume?.()===0)player.setVolume?.(100)}playOnActivation(restoring);}status.removeAttribute('data-loading');status.textContent=qualitySettings?'Use the video’s settings gear to choose Quality. Higher resolutions appear when available.':'';render()},onPlaybackRateChange:event=>{el('speed').value=String(event.data)},onStateChange:event=>{if(window.ReactNativeWebView&&!playRequested){pausePreparedMedia();return;}if(event.data===1||event.data===2)el('youtube-screen').classList.toggle('video-ready',true);if(event.data===1){hasPlayed=true;stopNativeStartup();clearTimeout(startRetry);el('youtube-shell').classList.toggle('needs-play',false);el('youtube-shell').classList.toggle('ended',false);el('start-play').setAttribute('aria-label','Play with sound');}status.toggleAttribute('data-loading',event.data===3);send({type:'noor:playback-state',playing:event.data===1});if(event.data===1)ended=false;if(event.data===0&&hasPlayed&&!ended){ended=true;if(!window.ReactNativeWebView){el('youtube-shell').classList.toggle('ended',true);el('start-play').setAttribute('aria-label','Replay video');}send({type:'noor:ended'})}status.textContent=event.data===3?'Loading…':qualitySettings?'Use the video’s settings gear to choose Quality. Higher resolutions appear when available.':'';render()},onAutoplayBlocked:()=>{if(window.noorPlaybackOwned){if(player?.getPlayerState?.()!==1&&!ownedAutoplayRetried){ownedAutoplayRetried=true;player.unMute?.();player.playVideo?.();}return;}if(window.ReactNativeWebView&&!playRequested){clearTimeout(preparationTimer);send({type:'noor:prepared',buffered:0,complete:false});return;}if(ready&&player.getPlayerState()===1)return;if(!ready){blockedBeforeReady=true;return;}if(mutedAutoplayTried){el('youtube-shell').classList.toggle('needs-play',true);status.textContent='';return;}mutedAutoplayTried=true;autoplayMuted=true;player.mute();player.playVideo();status.textContent='';showControls();render()},onError:event=>{status.removeAttribute('data-loading');const code=Number(event.data);if(code===5&&window.ReactNativeWebView){stopNativeStartup();if(!mediaRetry&&playRequested){mediaRetry=true;status.textContent='Reconnecting…';player.loadVideoById(${safeJson(remoteId)},player.getCurrentTime?.()||0);}else{status.textContent='Could not start this video.';el('youtube-shell').classList.toggle('needs-play',true);}return;}if(window.ReactNativeWebView&&${Boolean(videoId)}&&[2,100,101,150].includes(code)){stopNativeStartup();status.textContent='This video is unavailable here.';el('youtube-screen').setAttribute('hidden','');if([100,101,150].includes(code))fetch(${safeJson('/api/videos/' + encodeURIComponent(videoId) + '/verify-playback')},{method:'POST'}).catch(()=>{});return;}ready=false;stopNativeStartup();status.textContent='This video cannot play here. Moving to the next video…';toggle.disabled=true;seek.disabled=true;if([2,5,100,101,150].includes(code)){el('youtube-screen').setAttribute('hidden','');const data={type:'noor:playback-error',code};if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(JSON.stringify(data));else window.parent.postMessage(data,${safeJson(publicBase)});}else status.textContent='Could not connect to the player. Please try another video.';}}})}
-window.onYouTubeIframeAPIReady=createPlayer;
+  el('quality').disabled=false;toggle.disabled=false;mute.disabled=false;const rates=player.getAvailablePlaybackRates?.()||[1];el('speed').innerHTML=rates.map(rate=>'<option value="'+rate+'">'+rate+'×</option>').join('');el('speed').value=String(player.getPlaybackRate?player.getPlaybackRate():1);el('speed').disabled=rates.length<2;try{const preferred=Number(localStorage.getItem('islamyfit-speed'));if(rates.includes(preferred))player.setPlaybackRate(preferred)}catch{}const restoring=!!resume;if(restoring)activationStarted=false;const shouldAutoplay=resume?resume.playing:playRequested;if(resume){player.seekTo(resume.time,true);player.setPlaybackRate(resume.rate);if(resume.muted)player.mute();else player.unMute();if(!resume.playing)player.pauseVideo();resume=null;}if(shouldAutoplay){if(blockedBeforeReady){mutedAutoplayTried=true;autoplayMuted=true;player.mute?.();}else if(!window.ReactNativeWebView&&!restoring&&!mutedAutoplayTried){player.unMute?.();if(player.getVolume?.()===0)player.setVolume?.(100)}playOnActivation(restoring);}status.removeAttribute('data-loading');status.textContent=qualitySettings?'Use the video’s settings gear to choose Quality. Higher resolutions appear when available.':'';render()},onPlaybackRateChange:event=>{el('speed').value=String(event.data)},onStateChange:event=>{if(window.ReactNativeWebView&&!playRequested){pausePreparedMedia();return;}if(event.data===1||event.data===2)el('youtube-screen').classList.toggle('video-ready',true);if(event.data===1){resumeRequired=false;hasPlayed=true;stopNativeStartup();clearTimeout(startRetry);el('youtube-shell').classList.toggle('needs-play',false);el('youtube-shell').classList.toggle('ended',false);el('start-play').setAttribute('aria-label','Play with sound');}status.toggleAttribute('data-loading',event.data===3);send({type:'noor:playback-state',playing:event.data===1});if(event.data===1)ended=false;if(event.data===0&&hasPlayed&&!ended){ended=true;if(!window.ReactNativeWebView){el('youtube-shell').classList.toggle('ended',true);el('start-play').setAttribute('aria-label','Replay video');}send({type:'noor:ended'})}status.textContent=event.data===3?'Loading…':qualitySettings?'Use the video’s settings gear to choose Quality. Higher resolutions appear when available.':'';render()},onAutoplayBlocked:()=>{if(window.noorPlaybackOwned){if(player?.getPlayerState?.()!==1&&!ownedAutoplayRetried){ownedAutoplayRetried=true;player.unMute?.();player.playVideo?.();}return;}if(window.ReactNativeWebView&&!playRequested){clearTimeout(preparationTimer);send({type:'noor:prepared',buffered:0,complete:false});return;}if(ready&&player.getPlayerState()===1)return;if(!ready){blockedBeforeReady=true;return;}if(mutedAutoplayTried){el('youtube-shell').classList.toggle('needs-play',true);status.textContent='';return;}mutedAutoplayTried=true;autoplayMuted=true;player.mute();player.playVideo();status.textContent='';showControls();render()},onError:event=>{status.removeAttribute('data-loading');const code=Number(event.data);if(code===5&&window.ReactNativeWebView){stopNativeStartup();if(!mediaRetry&&playRequested){mediaRetry=true;status.textContent='Reconnecting…';player.loadVideoById(remoteId,player.getCurrentTime?.()||0);}else{status.textContent='Could not start this video.';el('youtube-shell').classList.toggle('needs-play',true);}return;}if(window.ReactNativeWebView&&appVideoId&&[2,100,101,150].includes(code)){stopNativeStartup();status.textContent='This video is unavailable here.';el('youtube-screen').setAttribute('hidden','');if([100,101,150].includes(code))fetch('/api/videos/'+encodeURIComponent(appVideoId)+'/verify-playback',{method:'POST'}).catch(()=>{});return;}ready=false;stopNativeStartup();status.textContent='This video cannot play here. Moving to the next video…';toggle.disabled=true;seek.disabled=true;if([2,5,100,101,150].includes(code)){el('youtube-screen').setAttribute('hidden','');const data={type:'noor:playback-error',code};if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(JSON.stringify(data));else window.parent.postMessage(data,${safeJson(publicBase)});}else status.textContent='Could not connect to the player. Please try another video.';}}};
+  player=new YT.Player('youtube-player',${warm}&&!qualitySettings&&el('youtube-player')?.tagName==='IFRAME'?{events:options.events}:options);
+}
+function maybeCreate(){if(apiLoaded&&remoteId&&!player${warm ? "&&el('youtube-player')?.tagName==='IFRAME'" : ''})createPlayer()}
+window.onYouTubeIframeAPIReady=()=>{apiLoaded=true;maybeCreate()};
+${warm ? `let requestedId=null;
+function mountInitialFrame(){
+ if(!remoteId||!window.ReactNativeWebView||!window.noorPlaybackOwned||!playRequested)return;
+ const target=el('youtube-player');
+ if(!target||target.tagName==='IFRAME')return;
+ const src=new URL('https://www.youtube.com/embed/'+encodeURIComponent(remoteId));
+ const active=Boolean(window.ReactNativeWebView&&window.noorPlaybackOwned&&playRequested);
+ for(const [key,value] of Object.entries({enablejsapi:1,autoplay:active?1:0,playsinline:1,controls:0,rel:0,origin:${safeJson(publicBase)}}))src.searchParams.set(key,String(value));
+ const frame=document.createElement('iframe');frame.id='youtube-player';frame.title='YouTube video player';frame.src=src.href;
+ frame.allow='autoplay; encrypted-media; picture-in-picture; fullscreen';frame.allowFullscreen=true;frame.referrerPolicy='strict-origin-when-cross-origin';
+ window.noorQaPlayback?.({stage:'initial-iframe',autoplay:active});
+ target.replaceWith(frame);
+}
+window.noorLoadYoutube=async (id,validatedRemoteId)=>{
+ if(player||requestedId||typeof id!=='string'||!id||id.length>200)return;
+ requestedId=id;
+ try{
+  let data;
+  if(typeof validatedRemoteId==='string'&&/^[-_a-zA-Z0-9]{11}$/.test(validatedRemoteId))data={remoteId:validatedRemoteId};
+  else {const response=await fetch('/api/playback/youtube/'+encodeURIComponent(id));
+  if(!response.ok)throw Error('unavailable');
+  data=await response.json();}
+  if(typeof data.remoteId!=='string'||!/^[-_a-zA-Z0-9]{11}$/.test(data.remoteId))throw Error('invalid');
+  remoteId=data.remoteId;appVideoId=id;window.noorCurrentVideoId=id;window.noorQaPlayback?.({stage:'video-resolved',owned:!!window.noorPlaybackOwned,playRequested});mountInitialFrame();maybeCreate();
+ }catch{status.textContent='This video is unavailable here.';send({type:'noor:playback-error',code:100})}
+};
+send({type:'noor:shell-ready'});` : ''}
 const script=document.createElement('script');script.src='https://www.youtube.com/iframe_api';script.onerror=()=>{status.textContent='Could not connect to YouTube. Please try another video.'};document.head.appendChild(script);
 let startupTicks=0;
 const timer=setInterval(()=>{

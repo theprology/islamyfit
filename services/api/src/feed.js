@@ -1,3 +1,4 @@
+import { unblockedCreatorSql } from "./creator-blocks.js";
 import { shuffledFeedPage } from "./shuffled-feed.js";
 import { hash } from "./store.js";
 import { randomBytes } from "node:crypto";
@@ -80,6 +81,7 @@ export function feedPage(
   )
     throw new Error("Invalid feed cursor.");
   const clauses = [
+    unblockedCreatorSql,
     "available=1",
     "(platform!='snapchat' OR source_key IN (SELECT source_key FROM playback_checks WHERE playable=1))",
     "(demo=1 OR imported_at>unixepoch('now')*1000-2592000000 OR EXISTS(SELECT 1 FROM worker_state history WHERE history.key='user-import:'||videos.creator_id))",

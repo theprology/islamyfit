@@ -21,10 +21,11 @@ export function config(env = process.env) {
     env.NODE_ENV === "production" &&
     (parsed.protocol !== "https:" ||
       !env.ADMIN_TOKEN ||
-      env.ADMIN_TOKEN.length < 32)
+      env.ADMIN_TOKEN.length < 32 ||
+      env.DEMO_MODE !== "false")
   )
     throw new Error(
-      "Production requires HTTPS PUBLIC_BASE_URL and ADMIN_TOKEN of at least 32 characters",
+      "Production requires HTTPS PUBLIC_BASE_URL, DEMO_MODE=false, and ADMIN_TOKEN of at least 32 characters",
     );
   const interval = Number(env.SYNC_INTERVAL_SECONDS || 900);
   if (!Number.isFinite(interval) || interval < 60)

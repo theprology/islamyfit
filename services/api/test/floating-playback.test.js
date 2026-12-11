@@ -68,3 +68,12 @@ test("Snapchat disables looping and reports one finish when auto-advance is enab
   finish();
   assert.equal(sent.filter((event) => event.ended).length, 1);
 });
+
+test('play intent while buffering does not announce media readiness; decoded playback does',()=>{
+ const sent=[],events={};const video={paused:false,ended:false,readyState:0,webkitPresentationMode:'inline',addEventListener(name,fn){events[name]=fn}};
+ vm.runInNewContext(floatingPlaybackScript('startup'),{window:{addEventListener(){},ReactNativeWebView:{postMessage(value){sent.push(JSON.parse(value))}}},document:{querySelectorAll:()=>[video]},frames:[],MutationObserver:class{observe(){}},WeakSet});
+ assert.equal(sent.at(-1).playing,true);assert.equal(sent.at(-1).mediaReady,false);
+ events.play();assert.equal(sent.at(-1).mediaReady,false);
+ video.readyState=3;events.playing();assert.equal(sent.at(-1).mediaReady,true);
+ video.paused=true;events.pause();assert.equal(sent.at(-1).playing,false);
+});

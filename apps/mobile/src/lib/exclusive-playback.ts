@@ -2,6 +2,7 @@ export type PlaybackSurface = {
   key: string;
   ready: Promise<void>;
   prepare?(): Promise<void>;
+  cancelPreparation?(): Promise<void>;
   grant(): void;
   revoke(): Promise<void>;
 };
@@ -30,7 +31,15 @@ export class ExclusivePlayback {
         void surface.ready.then(wake);
       });
       if (generation !== this.generation || this.desired !== surface.key) return;
-      if (this.owner?.key !== surface.key) await surface.prepare?.();
+      if (this.owner?.key !== surface.key) {
+        await surface.prepare?.();
+        // Preparation can resume a natively suspended surface. A swipe that
+        // overtakes that resume must suspend it again before another grant.
+        if (generation !== this.generation || this.desired !== surface.key) {
+          await surface.cancelPreparation?.();
+          return;
+        }
+      }
       if (generation !== this.generation || this.desired !== surface.key) return;
       surface.grant();
       this.owner = surface;
